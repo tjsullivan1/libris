@@ -25,6 +25,7 @@ from .note_format import (
     carries_template_syntax,
     load_book_frontmatter,
     mint_libris_id,
+    name_key,
     normalize_field_value,
     plain_name,
     read_consumed_via,
@@ -71,7 +72,7 @@ def _normalize_author(name: str) -> str:
     Returns:
         The plain name, with runs of whitespace collapsed.
     """
-    return re.sub(r"\s+", " ", plain_name(name)).strip()
+    return name_key(name)
 
 
 def tidy_author(name: str) -> str:

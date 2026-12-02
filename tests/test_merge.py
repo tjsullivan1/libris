@@ -1181,6 +1181,22 @@ def test_a_link_on_either_note_survives_the_merge(tmp_path, linked):
     assert '  - "[[Frank Herbert (Person)|Frank Herbert]]"\n' in written
 
 
+def test_a_link_survives_the_merge_tidying_its_name(tmp_path):
+    # Given a linked author whose name carries a run of spaces, which the
+    # merge tidies to "Frank Herbert"
+    link = ['"[[Frank   Herbert]]"']
+    primary = _write_book(tmp_path, "A.md", title="Dune", authors=link)
+    secondary = _write_book(tmp_path, "B.md", title="Dune", authors=["Frank Herbert"])
+
+    # When they are merged and written
+    merged_fm, body, _ = merge_two_books(primary, secondary, allow_conflicts=True)
+    write_merged_book(primary, merged_fm, body, secondary_path=secondary)
+
+    # Then the tidied name still finds its link: two spellings of one name are
+    # one name (#257 review)
+    assert '  - "[[Frank   Herbert]]"\n' in primary.read_text(encoding="utf-8")
+
+
 def test_whitespace_is_collapsed_on_write(tmp_path):
     # Given a keeper whose own author value carries the dirt
     primary = _write_book(tmp_path, "A.md", title="Dune", authors=["Frank   Herbert"])

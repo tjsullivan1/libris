@@ -412,6 +412,19 @@ def test_a_link_reduces_to_the_name_obsidian_shows(value, name):
     assert plain_name(value) == name
 
 
+def test_a_name_spaced_differently_from_its_link_keeps_the_link():
+    from libris.note_format import render_book_frontmatter
+
+    # Given a link on disk, and the same name with a run of spaces in it
+    on_disk = 'authors:\n  - "[[Frank Herbert]]"\n'
+
+    # When the note is written
+    written = render_book_frontmatter({"authors": ["Frank   Herbert"]}, on_disk=on_disk)
+
+    # Then the two spellings are one name, and its link is kept (#257 review)
+    assert '  - "[[Frank Herbert]]"\n' in written
+
+
 def test_a_blank_line_follows_the_closing_fence():
     # When a note whose body starts straight after the fence is rendered
     written = render_book_note({"title": "Dune"}, "# Dune\n", on_disk=None)

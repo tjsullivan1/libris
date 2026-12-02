@@ -1831,17 +1831,51 @@ def test_every_writer_keeps_the_links_it_did_not_change(tmp_path, write, field):
     assert f"{field}:{_yaml_value(link)}\n" in text
 
 
-def test_a_lookup_given_a_link_matches_the_plain_name(tmp_path, open_store):
+@pytest.mark.parametrize(
+    "author", ["[[Frank Herbert]]", "[[Frank Herbert (Person)|Frank Herbert]]"]
+)
+def test_a_lookup_given_a_link_matches_the_plain_name(tmp_path, open_store, author):
     # Given a note naming its author plainly
     note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
 
     # When the Library is asked for the book with the author as a link
-    found = find_existing(
-        open_store(tmp_path), title="Dune", authors=["[[Frank Herbert]]"]
-    )
+    found = find_existing(open_store(tmp_path), title="Dune", authors=[author])
 
-    # Then the link is read as the name it stands for
+    # Then the link is read as the name it stands for, so add's duplicate check
+    # holds (#257 review)
     assert found is not None and found.libris_id == note.libris_id
+
+
+@pytest.mark.parametrize(
+    "author", ["[[Frank Herbert]]", "[[Frank Herbert (Person)|Frank Herbert]]"]
+)
+def test_a_near_match_given_a_link_matches_the_plain_name(tmp_path, open_store, author):
+    # Given a note naming its author plainly
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
+
+    # When the Library is asked for near matches with the author as a link
+    near = find_similar(open_store(tmp_path), title="Dune", authors=[author])
+
+    # Then the note is among them
+    assert [n.libris_id for n in near.notes] == [note.libris_id]
+
+
+def test_setting_aliases_outright_adds_to_them(tmp_path):
+    # Given a note retitled once, so its old title is an alias
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
+    set_frontmatter_fields(note.path, {"title": "Dune Messiah"})
+
+    # When its aliases are set to something else entirely
+    set_frontmatter_fields(note.path, {"aliases": ["Custom"]})
+
+    # Then nothing already among them is lost: a link to "Dune" still resolves
+    # (#257 review)
+    # (written in the order OSK's linter sorts them)
+    assert BookNote.read(note.path).frontmatter["aliases"] == [
+        "Custom",
+        "Dune",
+        "Dune Messiah",
+    ]
 
 
 # Surfaces may not set a name or a title; enrichment, merge and cleanup do,

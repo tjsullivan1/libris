@@ -403,6 +403,23 @@ def plain_name(value: str) -> str:
     return (shown or target).strip()
 
 
+def name_key(value: str) -> str:
+    """What makes two spellings of a name the same name.
+
+    The plain name with its runs of whitespace collapsed, so that
+    `[[Frank   Herbert]]` and `Frank Herbert` are one person. Every
+    comparison of names goes through this: matching an author, and finding
+    the link on disk that stands for a name (#257 review).
+
+    Args:
+        value: A name as written, possibly a wikilink.
+
+    Returns:
+        The name's identity.
+    """
+    return " ".join(plain_name(value).split())
+
+
 def _map_names(value: object, change: Callable[[str], str]) -> object:
     """Apply `change` to every name in a linkable field's value.
 
@@ -429,7 +446,8 @@ def _links_on_disk(on_disk: Sequence[str]) -> dict[str, dict[str, str]]:
 
     Returns:
         For each linkable field, a map from plain name to the link written for
-        it. The first note's link wins where two link the same name.
+        it, keyed by `name_key`. The first note's link wins where two link
+        the same name.
     """
     links: dict[str, dict[str, str]] = {field: {} for field in LINKABLE_FIELDS}
     for text in on_disk:
@@ -443,8 +461,31 @@ def _links_on_disk(on_disk: Sequence[str]) -> dict[str, dict[str, str]]:
             values = raw.get(field)
             for value in values if isinstance(values, list) else [values]:
                 if isinstance(value, str) and plain_name(value) != value:
-                    links[field].setdefault(plain_name(value), value)
+                    links[field].setdefault(name_key(value), value)
     return links
+
+
+def _aliases_on_disk(on_disk: Sequence[str]) -> list[str]:
+    """The aliases the notes being written over hold.
+
+    Args:
+        on_disk: The frontmatter text of each note being written over.
+
+    Returns:
+        Each alias found, in order.
+    """
+    found: list[str] = []
+    for text in on_disk:
+        try:
+            raw = parse_frontmatter_yaml(text)
+        except yaml.YAMLError:
+            continue
+        aliases = raw.get("aliases") if isinstance(raw, dict) else None
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if isinstance(aliases, list):
+            found.extend(alias for alias in aliases if isinstance(alias, str))
+    return found
 
 
 def _keep_links_and_aliases(
@@ -456,9 +497,9 @@ def _keep_links_and_aliases(
     every write that leaves its name alone; a name that changed, or that
     Libris set on a new note, has no link to find and is written plain.
 
-    `aliases` gains the title being written, and loses nothing: a title
-    that changes stays among them, so a link to the old one keeps
-    resolving. Only the title being written is added. The migration writes
+    `aliases` gains the title being written, and loses nothing - not even
+    to a write that sets them outright, which only adds to what is on disk
+    (#257 review) - so a link to an old title keeps resolving. Only the title being written is added. The migration writes
     every note, so every note's title is in `aliases` before it can change;
     adding the title found on disk as well kept a title an encoding repair
     had just fixed (#245).
@@ -479,17 +520,21 @@ def _keep_links_and_aliases(
             known = links[field]
             fields[field] = _map_names(
                 fields[field],
-                lambda name, known=known: known.get(plain_name(name), plain_name(name)),
+                lambda name, known=known: known.get(name_key(name), plain_name(name)),
             )
 
     aliases = fields.get("aliases")
     if isinstance(aliases, str):
         aliases = [aliases]
     if aliases is None or isinstance(aliases, list):
-        grown = list(aliases or [])
-        title = fields.get("title")
-        if isinstance(title, str) and title and title not in grown:
-            grown.append(title)
+        grown: list[Any] = []
+        for alias in [
+            *_aliases_on_disk(on_disk),
+            *(aliases or []),
+            fields.get("title"),
+        ]:
+            if isinstance(alias, str) and alias and alias not in grown:
+                grown.append(alias)
         if grown:
             fields["aliases"] = grown
     return fields
