@@ -38,6 +38,7 @@ from .note_format import (
     READER_SECTION,
     UNTRIAGED_PRIORITY,
     dump_frontmatter_yaml,
+    has_legacy_layout,
     load_book_frontmatter,
     migrate_legacy_fields,
     parse_frontmatter_yaml,
@@ -154,7 +155,9 @@ def _read_exocortex(raw: dict[str, Any]) -> _Exocortex:
         found.cleanups.append(NOT_TO_READ)
 
     priority = fields.get("priority")
-    if priority in _PRIORITIES:
+    if isinstance(priority, (list, dict)):
+        found.refusals.append(f"has a priority that is not one value ({priority!r})")
+    elif priority in _PRIORITIES:
         fields["priority"] = _PRIORITIES[priority]
         found.cleanups.append(f"priority {priority} became {_PRIORITIES[priority]}")
     elif priority is None or (isinstance(priority, str) and not priority.strip()):
@@ -313,10 +316,35 @@ def plan_osk_migration(source: Path, target: Path) -> OskPlan:
     """
     return OskPlan(
         [
-            _convert(shelf_file, target / shelf_file.path.name)
+            _convert_or_refuse(shelf_file, target / shelf_file.path.name)
             for shelf_file in _read_shelf(source, load=parse_frontmatter_yaml)
         ]
     )
+
+
+def _convert_or_refuse(shelf_file: Any, target: Path) -> OskConversion:
+    """Convert one note, refusing it if a value in it is a shape nothing expects.
+
+    A note holding, say, a list where one value belongs failed deep in the
+    conversion and ended the plan for the whole Shelf, naming nothing (#258
+    review). One odd note is that note's problem: it is refused and named,
+    and the rest are planned.
+
+    Args:
+        shelf_file: The note as the damage-reporting reader found it.
+        target: Where it would be written.
+
+    Returns:
+        The conversion, or a refusal saying what went wrong.
+    """
+    try:
+        return _convert(shelf_file, target)
+    except (TypeError, ValueError, AttributeError) as exc:
+        conversion = OskConversion(source=shelf_file.path, target=target)
+        conversion.refusals.append(
+            f"could not be converted ({type(exc).__name__}: {exc})"
+        )
+        return conversion
 
 
 def _convert(shelf_file: Any, target: Path) -> OskConversion:
@@ -364,13 +392,17 @@ def _convert(shelf_file: Any, target: Path) -> OskConversion:
     # finds the links a person made in them, as it does on any write (#245).
     on_disk = dump_frontmatter_yaml(fields)
     data = load_book_frontmatter(on_disk)
-    prose, description = split_body(shelf_file.body, (title,))
+    # Read in the layout the body is in: an Exocortex note's, or OSK's for a
+    # note converted already, so converting it again gives it back unchanged.
+    prose, description = split_body(
+        shelf_file.body, (title,), legacy=has_legacy_layout(shelf_file.body)
+    )
     conversion.moved_writing = bool(prose)
     authors = [a for a in data.get("authors") or [] if isinstance(a, str)]
     body = render_body(title, prose, description, authors)
     conversion.converted = render_book_note(data, body, on_disk=on_disk)
     conversion.mismatches = _round_trip(
-        fields, prose, description, conversion.converted
+        fields, shelf_file.body, prose, description, conversion.converted
     )
 
     if target.exists():
@@ -391,7 +423,11 @@ def _convert(shelf_file: Any, target: Path) -> OskConversion:
 
 
 def _round_trip(
-    source: dict[str, Any], prose: str, description: str | None, converted: str
+    source: dict[str, Any],
+    source_body: str,
+    prose: str,
+    description: str | None,
+    converted: str,
 ) -> list[str]:
     """How a converted note fails to read back as its source.
 
@@ -403,6 +439,7 @@ def _round_trip(
 
     Args:
         source: The note's fields under OSK's names, after the clean-ups.
+        source_body: The source's body, as it was read.
         prose: The reader's writing taken from the source body.
         description: The blurb taken from the source body.
         converted: The converted note's full text.
@@ -430,12 +467,14 @@ def _round_trip(
         differences.append(f"{name}: not in the source, but in the result")
 
     title = want.get("title")
-    aliases = got.get("aliases") or []
-    for alias in [*(want.get("aliases") or []), title]:
+    aliases = _as_list(got.get("aliases"))
+    for alias in [*_as_list(want.get("aliases")), title]:
         if alias not in aliases:
             differences.append(f"aliases: lost {alias!r}")
 
     read_prose, read_description = split_body(split[1], (str(title),))
+    for line in _lost_lines(source_body, split[1]):
+        differences.append(f"the body lost the line {line!r}")
     if read_prose != prose:
         differences.append(
             f"the {READER_SECTION} section does not hold the reader's writing"
@@ -443,6 +482,50 @@ def _round_trip(
     if read_description != description:
         differences.append("the description did not come back")
     return differences
+
+
+def _as_list(value: object) -> list[Any]:
+    """A value that may be one item or a list of them, as a list."""
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+# The lines of an Exocortex body that are its layout rather than its content:
+# the wrapper over the reader's section, and the heading a description sat
+# under before it was a callout. Everything else must reach the new body.
+_LAYOUT_LINE = re.compile(r"\A#{1,6}[ \t]*(?:Notes|Description)[ \t]*\Z")
+
+
+def _lost_lines(source_body: str, converted_body: str) -> list[str]:
+    """Lines of the source body that the converted body does not hold.
+
+    Independent of `split_body`, so a fault in how the body was taken apart
+    cannot also hide itself (#258 review). Each line of the source must appear
+    in the result as many times as it appeared - as itself, or quoted, for a
+    description that became a callout - apart from the old layout's own
+    headings.
+
+    Args:
+        source_body: The body as it was read from the source.
+        converted_body: The body as it was written.
+
+    Returns:
+        Each line lost, in the order the source holds them.
+    """
+    held = Counter(line.rstrip() for line in converted_body.splitlines())
+    lost = []
+    for line in source_body.splitlines():
+        line = line.rstrip()
+        if not line.strip() or _LAYOUT_LINE.match(line.strip()):
+            continue
+        for form in (line, f"> {line}", f">{line}"):
+            if held[form]:
+                held[form] -= 1
+                break
+        else:
+            lost.append(line)
+    return lost
 
 
 def _comparable(name: str, value: object) -> object:

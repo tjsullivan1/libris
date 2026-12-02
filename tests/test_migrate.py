@@ -1,5 +1,6 @@
 """Tests for `libris migrate osk`, which moves the Shelf into the OSK vault (ADR 0038)."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -154,6 +155,16 @@ def osk(tmp_path) -> Path:
     folder = vault / "30 Areas" / "32.03 Book notes"
     folder.mkdir(parents=True)
     return folder
+
+
+def _plain(output: str) -> str:
+    """Command output without colour codes.
+
+    Typer's usage errors go through Rich, which colours them in CI and not
+    locally: `'--from'` arrives wrapped in escape codes there, and a plain
+    substring check passed here and failed in CI (#258).
+    """
+    return re.sub(r"\x1b\[[0-9;]*m", "", output)
 
 
 def _snapshot(folder: Path) -> dict[str, bytes]:
@@ -342,6 +353,7 @@ _SEEDED = [
     ),
     ("The spice must flow.", "The spice must.", "does not hold the reader's writing"),
     ("> A desert planet.", "> A planet.", "the description did not come back"),
+    ("# Highlights\n", "", "the body lost the line '# Highlights'"),
     ("aliases:\n  - Dune\n", "", "aliases: lost 'Dune'"),
     ("status: Read\n", "status: Read\nshelf: extra\n", "shelf: not in the source"),
 ]
@@ -461,7 +473,7 @@ def test_the_command_refuses_unless_it_knows_where_both_folders_are(
 
     # Then it refuses, says why, and writes nothing
     assert result.exit_code != 0
-    assert says in result.output
+    assert says in _plain(result.output)
     assert list(osk.iterdir()) == []
     assert list(outside.iterdir()) == []
 
@@ -491,6 +503,87 @@ def test_a_link_under_a_legacy_name_is_kept(exocortex, osk):
 
     # Then it is an author, with its link
     assert '  - "[[Leo Tolstoy]]"\n' in (osk / "Old.md").read_text(encoding="utf-8")
+
+
+def test_a_heading_the_reader_wrote_under_notes_is_kept(exocortex, osk):
+    # Given writing under Notes with headings of OSK's names, the reader's own
+    (exocortex / "Mine.md").write_text(
+        "---\ntitle: Mine\n---\n\n# Mine\n\n## Notes\n\nFirst.\n\n"
+        "## Key ideas\n\nSecond.\n\n## References\n-\n",
+        encoding="utf-8",
+    )
+
+    # When the migration is applied
+    result = _migrate(exocortex, osk, "--apply")
+
+    # Then the old wrapper goes and every heading of theirs stays, under the new
+    # one: the old layout's only heading is `## Notes` (#258 review)
+    assert result.exit_code == 0, result.output
+    text = (osk / "Mine.md").read_text(encoding="utf-8")
+    assert "## Notes" not in text
+    assert (
+        "## Key ideas\nFirst.\n\n## Key ideas\n\nSecond.\n\n## References\n-\n\n"
+        "## References\n-\n" in text
+    )
+
+
+def test_a_priority_that_is_not_one_value_is_refused_not_fatal(exocortex, osk):
+    # Given a note whose priority is a list
+    (exocortex / "Odd.md").write_text(
+        "---\ntitle: Odd\npriority: []\n---\n\n# Odd\n\n## Notes\n",
+        encoding="utf-8",
+    )
+
+    # When the migration plans the Shelf
+    result = _migrate(exocortex, osk)
+
+    # Then that note is refused and named, and the rest are still planned
+    assert result.exit_code == 0, result.output
+    assert "Odd.md: has a priority that is not one value ([])" in result.output
+    assert "    3  to write" in result.output
+
+
+def test_a_note_that_fails_to_convert_is_refused_and_the_rest_planned(
+    exocortex, osk, monkeypatch
+):
+    # Given a value somewhere in one note that the conversion cannot handle
+    read = migrate._read_exocortex
+
+    def _breaks_on_emma(raw):
+        if raw.get("title") == "Emma":
+            raise TypeError("an odd shape")
+        return read(raw)
+
+    monkeypatch.setattr(migrate, "_read_exocortex", _breaks_on_emma)
+
+    # When the migration plans the Shelf
+    result = _migrate(exocortex, osk)
+
+    # Then that note is named, rather than the plan ending for every note
+    assert result.exit_code == 0, result.output
+    assert (
+        "Emma - Jane Austen.md: could not be converted (TypeError: an odd shape)"
+        in (result.output)
+    )
+    assert "    2  to write" in result.output
+
+
+def test_a_scalar_alias_is_one_alias(exocortex, osk):
+    # Given a note whose one alias is written as a scalar
+    (exocortex / "Arrakis.md").write_text(
+        "---\ntitle: Dune Messiah\naliases: Arrakis\n---\n\n# Dune Messiah\n\n## Notes\n",
+        encoding="utf-8",
+    )
+
+    # When the migration is applied
+    result = _migrate(exocortex, osk, "--apply")
+
+    # Then it is kept as one alias, beside the title, not read a letter at a time
+    assert result.exit_code == 0, result.output
+    assert _note(osk, "Arrakis.md").frontmatter["aliases"] == [
+        "Arrakis",
+        "Dune Messiah",
+    ]
 
 
 # --- the Book tag, in every spelling the Shelf holds ---
@@ -535,4 +628,4 @@ def test_the_old_migrations_and_their_commands_are_gone():
     # And `migrate` is a group whose only command is `osk`
     result = runner.invoke(app, ["migrate", "--apply"])
     assert result.exit_code != 0
-    assert "No such option '--apply'" in result.output
+    assert "No such option '--apply'" in _plain(result.output)

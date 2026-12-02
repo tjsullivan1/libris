@@ -428,6 +428,39 @@ def test_a_name_spaced_differently_from_its_link_keeps_the_link():
     assert '  - "[[Frank Herbert]]"\n' in written
 
 
+def test_a_legacy_body_gives_up_only_its_notes_wrapper():
+    # Given a body in the layout before ADR 0038, holding headings of OSK's
+    body = (
+        "# Dune\n\n## Notes\n\n> [!abstract]- Description\n> Sand.\n\n"
+        "Mine.\n\n## Key ideas\n\nAlso mine.\n\n## References\n-\n"
+    )
+
+    # When it is split as the old layout
+    prose, description = split_body(body, ("Dune",), legacy=True)
+
+    # Then only `## Notes`, the title and the blurb are taken: the rest is theirs
+    assert description == "Sand."
+    assert prose == "Mine.\n\n## Key ideas\n\nAlso mine.\n\n## References\n-"
+
+
+@pytest.mark.parametrize(
+    ("body", "legacy"),
+    [
+        ("# Dune\n\n## Notes\n\nMine.\n", True),
+        ("# Notes\n\nMine.\n", True),  # the wrapper the linter corrupted
+        ("# Dune\n\n## Notes\n\nMine.\n\n## Key ideas\n\nTheirs.\n", True),
+        ("# Dune\n\n## Key ideas\nMine.\n\n## Notes\n\nTheirs.\n", False),
+        ("# Dune\n\n## Key ideas\nMine.\n", False),
+        ("# Dune\n\n```\n## Notes\n```\n\n## Key ideas\n", False),
+        ("Just prose.\n", False),
+    ],
+)
+def test_the_layout_is_told_by_the_wrapper_that_comes_first(body, legacy):
+    from libris.note_format import has_legacy_layout
+
+    assert has_legacy_layout(body) is legacy
+
+
 def test_a_blank_line_follows_the_closing_fence():
     # When a note whose body starts straight after the fence is rendered
     written = render_book_note({"title": "Dune"}, "# Dune\n", on_disk=None)

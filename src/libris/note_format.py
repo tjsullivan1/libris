@@ -1341,7 +1341,9 @@ def render_description_callout(description: str) -> str:
     return "\n".join(lines)
 
 
-def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None]:
+def split_body(
+    body: str, titles: tuple[str, ...] = (), *, legacy: bool = False
+) -> tuple[str, str | None]:
     """Separate the reader's own prose from the description supplied by an API.
 
     The description is the content under its own heading, ending at the next
@@ -1359,6 +1361,10 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         body: Everything after the closing frontmatter fence.
         titles: Headings that count as the note's own title heading and may be
             consumed. Any other leading H1 belongs to the reader and is kept.
+        legacy: The body is in the layout before ADR 0038, as `migrate osk`
+            knows it is. Then only the `## Notes` wrapper is the layout's:
+            a `## Key ideas` or a References list the reader wrote under
+            it is theirs, and is kept (#258 review).
 
     Returns:
         The reader's prose, and the description if the note carries one.
@@ -1382,6 +1388,9 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         remainder = body[: heading.start()] + after[end:]
 
     prose = _strip_title_heading(remainder, titles)
+    if legacy:
+        prose = _remove_outside_fences(_LEGACY_READER_WRAPPER, prose, count=1)
+        return prose.strip(), (description or None)
     if _opens_with_title_heading(remainder, titles):
         prose = _OPENING_METADATA.sub("", prose, count=1)
     for scaffold in _SCAFFOLD:
@@ -1391,6 +1400,27 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
     else:
         prose = _remove_outside_fences(_LEGACY_READER_WRAPPER, prose, count=1)
     return prose.strip(), (description or None)
+
+
+def has_legacy_layout(body: str) -> bool:
+    """Whether a body is in the layout before ADR 0038.
+
+    Told by which wrapper over the reader's section comes first. In the old
+    layout `## Notes` opens it, and a `## Key ideas` under it is the reader's;
+    in OSK's, `## Key ideas` opens it, and a `## Notes` under it is the
+    reader's (#258 review).
+
+    Args:
+        body: Everything after the closing frontmatter fence.
+
+    Returns:
+        True when a `## Notes` wrapper comes before any `## Key ideas` one.
+    """
+    legacy = _search_outside_fences(_LEGACY_READER_WRAPPER, body)
+    if legacy is None:
+        return False
+    current = _search_outside_fences(_READER_WRAPPER, body)
+    return current is None or legacy.start() < current.start()
 
 
 def _opens_with_title_heading(text: str, titles: tuple[str, ...]) -> bool:
