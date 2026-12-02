@@ -350,6 +350,18 @@ def test_keys_sort_the_way_osks_linter_sorted_them():
     assert [key for key in keys if key in linter_order] == linter_order
 
 
+def test_a_note_with_no_body_gets_no_blank_line():
+    # Given a note that is frontmatter and nothing else
+    # When it is written
+    written = render_book_note({"title": "Dune"}, "")
+
+    # Then it ends at the fence. OSK's add-blank-line-after-yaml leaves a note
+    # alone when the frontmatter is all there is (its source returns early when
+    # `text.trimEnd() === yaml.trimEnd()`), so a blank line here would be one
+    # the linter never writes (#256 review).
+    assert written.endswith("title: Dune\n---\n")
+
+
 def test_a_blank_line_follows_the_closing_fence():
     # When a note whose body starts straight after the fence is rendered
     written = render_book_note({"title": "Dune"}, "# Dune\n")
