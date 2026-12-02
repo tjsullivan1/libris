@@ -1064,7 +1064,7 @@ def _append_auto_enrich_note(
             else:
                 data["tags"] = ["review"]
             # The body goes back as it was read, leading newlines and all (#99).
-            content = render_book_note(data, split[1])
+            content = render_book_note(data, split[1], on_disk=split[0])
 
     # Append the callout note to the body. The matched title is Google's, so it
     # is escaped as a description is (#231).
@@ -2578,7 +2578,13 @@ def _write_merge(
             )
             return False
     try:
-        write_merged_book(primary, merged_fm, merged_body, expected_sha256)
+        write_merged_book(
+            primary,
+            merged_fm,
+            merged_body,
+            expected_sha256,
+            secondary_path=secondary,
+        )
     except FileNotFoundError:
         # Moved or removed after the merge was worked out. The write refuses
         # rather than recreating it, and the secondary is kept (#128).

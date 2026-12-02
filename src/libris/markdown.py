@@ -26,6 +26,7 @@ from .note_format import (
     load_book_frontmatter,
     mint_libris_id,
     normalize_field_value,
+    plain_name,
     read_consumed_via,
     read_isbn,
     read_libris_ids,
@@ -70,10 +71,7 @@ def _normalize_author(name: str) -> str:
     Returns:
         The plain name, with runs of whitespace collapsed.
     """
-    unlinked = re.sub(r"^\[\[(.+?)\]\]$", r"\1", name.strip())
-    if "|" in unlinked:
-        unlinked = unlinked.split("|", 1)[1]
-    return re.sub(r"\s+", " ", unlinked).strip()
+    return re.sub(r"\s+", " ", plain_name(name)).strip()
 
 
 def tidy_author(name: str) -> str:
@@ -338,7 +336,10 @@ def create_book_note(
             syntax. Nothing is written.
     """
     refuse_template_syntax(book)
-    filename = sanitize_filename(f"{book.title} - {', '.join(book.authors[:1])}.md")
+    # Never from link syntax: an author handed over as `[[Name]]` names the
+    # file `Name` (#245).
+    first = [plain_name(author) for author in book.authors[:1]]
+    filename = sanitize_filename(f"{book.title} - {', '.join(first)}.md")
     file_path = vault_path / filename
 
     if overrides and "status" in overrides:
@@ -380,7 +381,7 @@ def create_book_note(
     body = render_body(
         written.title or book.title, "", book.description, written.authors
     )
-    create_note(file_path, render_book_note(frontmatter, "\n" + body))
+    create_note(file_path, render_book_note(frontmatter, "\n" + body, on_disk=None))
     return file_path
 
 
@@ -921,7 +922,12 @@ def edit_note(
         data.update(changes or {})
         if new_body is not None:
             body = new_body
-        _write_through(handle, file_path, render_book_note(data, body), raw)
+        _write_through(
+            handle,
+            file_path,
+            render_book_note(data, body, on_disk=frontmatter_yaml),
+            raw,
+        )
     return data, body
 
 
@@ -1325,7 +1331,7 @@ def ensure_frontmatter_fields(
     if updated and not dry_run:
         # The body goes back exactly as it was read - it carries its own leading
         # newlines, and stripping them was what cost an indented block its indent.
-        new_content = render_book_note(data, rest_of_content)
+        new_content = render_book_note(data, rest_of_content, on_disk=frontmatter_yaml)
         # Rewritten, never created: a note removed since it was read above - moved
         # in Obsidian while `cleanup` works through the Shelf - came back under
         # its old name through `write_note` (#128). Carrying the fingerprint of
@@ -1521,7 +1527,7 @@ def update_frontmatter_from_book(file_path: Path, book: BookCandidate) -> bool:
     if updated:
         # As in ensure_frontmatter_fields: the body carries its own leading
         # newlines, and stripping them cost an indented block its indent (#99).
-        new_content = render_book_note(data, rest_of_content)
+        new_content = render_book_note(data, rest_of_content, on_disk=frontmatter_yaml)
         # Rewritten, never created, and refused if the note was edited since it
         # was read, as in ensure_frontmatter_fields (#128, #132).
         rewrite_note(file_path, new_content, fingerprint)

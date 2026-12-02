@@ -11,7 +11,7 @@ See ADR 0005, ADR 0009, ADR 0011 and ADR 0012.
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from typing import Any
@@ -372,6 +372,129 @@ def _yaml_item_text(value: object) -> str:
     return dumped.splitlines()[1][len("  - ") :]
 
 
+# Fields that name a person, a series or a source, which a person may link to
+# that thing's own note in Obsidian. Inside Libris each is a plain name: the
+# loader unlinks them, and the renderer puts back every link whose name has
+# not changed (ADR 0038, #245). `referred_by` is not in the ADR's list, but 4
+# Shelf notes link it (`[[Reddit]]`), and it is the same kind of value.
+LINKABLE_FIELDS = ("authors", "franchise", "referred_by")
+_WHOLE_LINK = re.compile(r"\A\[\[([^\[\]]+)\]\]\Z")
+
+
+def plain_name(value: str) -> str:
+    """The name a wikilink stands for, or the value itself if it is not one.
+
+    `[[Frank Herbert (Person)|Frank Herbert]]` is `Frank Herbert`, as Obsidian
+    shows it; `[[Firefly]]` is `Firefly`. Only a value that is one link and
+    nothing else is unlinked: `[[A]] and [[B]]` is left alone, since no one
+    name is meant.
+
+    Args:
+        value: A field value as the note holds it.
+
+    Returns:
+        The plain name.
+    """
+    stripped = value.strip()
+    match = _WHOLE_LINK.match(stripped)
+    if match is None:
+        return value
+    target, _, shown = match.group(1).partition("|")
+    return (shown or target).strip()
+
+
+def _map_names(value: object, change: Callable[[str], str]) -> object:
+    """Apply `change` to every name in a linkable field's value.
+
+    Args:
+        value: A single name, a list of them, or anything else.
+        change: What to do to one name.
+
+    Returns:
+        The value with each string in it changed; anything else unchanged.
+    """
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, list):
+        return [change(item) if isinstance(item, str) else item for item in value]
+    return value
+
+
+def _links_on_disk(on_disk: Sequence[str]) -> dict[str, dict[str, str]]:
+    """The links the note on disk holds, per field, by the name each stands for.
+
+    Args:
+        on_disk: The frontmatter text of each note being written over - one,
+            or two for a merge. Text that does not parse holds no links.
+
+    Returns:
+        For each linkable field, a map from plain name to the link written for
+        it. The first note's link wins where two link the same name.
+    """
+    links: dict[str, dict[str, str]] = {field: {} for field in LINKABLE_FIELDS}
+    for text in on_disk:
+        try:
+            raw = parse_frontmatter_yaml(text)
+        except yaml.YAMLError:
+            continue
+        if not isinstance(raw, dict):
+            continue
+        for field in LINKABLE_FIELDS:
+            values = raw.get(field)
+            for value in values if isinstance(values, list) else [values]:
+                if isinstance(value, str) and plain_name(value) != value:
+                    links[field].setdefault(plain_name(value), value)
+    return links
+
+
+def _keep_links_and_aliases(
+    data: dict[str, Any], on_disk: Sequence[str]
+) -> dict[str, Any]:
+    """Put back the links a person made, and grow `aliases` (ADR 0038, #245).
+
+    A name whose link is on disk is written as that link, so a link survives
+    every write that leaves its name alone; a name that changed, or that
+    Libris set on a new note, has no link to find and is written plain.
+
+    `aliases` gains the title being written, and loses nothing: a title
+    that changes stays among them, so a link to the old one keeps
+    resolving. Only the title being written is added. The migration writes
+    every note, so every note's title is in `aliases` before it can change;
+    adding the title found on disk as well kept a title an encoding repair
+    had just fixed (#245).
+
+    Args:
+        data: The fields as Libris holds them.
+        on_disk: The frontmatter text of each note being written over.
+
+    Returns:
+        A new mapping.
+    """
+    fields = dict(data)
+    links = _links_on_disk(on_disk)
+    for field in LINKABLE_FIELDS:
+        if field in fields:
+            # Reduced to the plain name first, so the only links written are
+            # ones a person made: link syntax handed to Libris is not one.
+            known = links[field]
+            fields[field] = _map_names(
+                fields[field],
+                lambda name, known=known: known.get(plain_name(name), plain_name(name)),
+            )
+
+    aliases = fields.get("aliases")
+    if isinstance(aliases, str):
+        aliases = [aliases]
+    if aliases is None or isinstance(aliases, list):
+        grown = list(aliases or [])
+        title = fields.get("title")
+        if isinstance(title, str) and title and title not in grown:
+            grown.append(title)
+        if grown:
+            fields["aliases"] = grown
+    return fields
+
+
 def _from_disk(data: dict[str, Any]) -> dict[str, Any]:
     """Turn a Book Note's fields as OSK spells them into Libris's.
 
@@ -394,6 +517,9 @@ def _from_disk(data: dict[str, Any]) -> dict[str, Any]:
             fields["rating"] = None
     if "tags" in fields:
         fields["tags"] = _readers_tags(fields["tags"])
+    for field in LINKABLE_FIELDS:
+        if field in fields:
+            fields[field] = _map_names(fields[field], plain_name)
     return fields
 
 
@@ -475,7 +601,9 @@ def _to_disk(data: dict[str, Any]) -> dict[str, Any]:
     return dict(sorted(fields.items(), key=lambda pair: str(pair[0]).lower()))
 
 
-def render_book_frontmatter(data: dict[str, Any]) -> str:
+def render_book_frontmatter(
+    data: dict[str, Any], *, on_disk: str | Sequence[str] | None = None
+) -> str:
     """Render a Book Note's fields as the YAML that sits between its fences.
 
     The one door every Book Note's fields go out through (ADR 0031, ADR 0038),
@@ -484,14 +612,24 @@ def render_book_frontmatter(data: dict[str, Any]) -> str:
     Args:
         data: The fields as Libris holds them. Their order does not matter:
             the keys are written alphabetically.
+        on_disk: The frontmatter text of the note being written over, or
+            of both notes in a merge: the links a person made in it are
+            kept, and its title stays among the aliases. None for a new
+            note.
 
     Returns:
         The YAML for between the `---` fences, ending in a newline.
     """
-    return dump_frontmatter_yaml(_to_disk(data))
+    if on_disk is None:
+        on_disk = ()
+    elif isinstance(on_disk, str):
+        on_disk = (on_disk,)
+    return dump_frontmatter_yaml(_to_disk(_keep_links_and_aliases(data, on_disk)))
 
 
-def render_book_note(data: dict[str, Any], body: str) -> str:
+def render_book_note(
+    data: dict[str, Any], body: str, *, on_disk: str | Sequence[str] | None
+) -> str:
     """Render a whole Book Note: its frontmatter block, then its body.
 
     The body is written as given, except that a blank line always follows the
@@ -502,13 +640,18 @@ def render_book_note(data: dict[str, Any], body: str) -> str:
     Args:
         data: The frontmatter mapping, in the order its fields are to appear.
         body: Everything that follows the closing fence.
+        on_disk: The frontmatter text of the note being written over (both
+            notes', in a merge), or None for a new note. Required, not
+            defaulted: a writer that forgot it would drop every link a
+            person made, silently (#245).
 
     Returns:
         The note's full text.
     """
     if body and not body.startswith(("\n", "\r\n")):
         body = "\n" + body
-    return f"---\n{render_book_frontmatter(data).strip()}\n---\n{body}"
+    frontmatter = render_book_frontmatter(data, on_disk=on_disk).strip()
+    return f"---\n{frontmatter}\n---\n{body}"
 
 
 IDENTITY_FIELDS = ("libris_id", "title", "authors")

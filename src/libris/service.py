@@ -2938,7 +2938,13 @@ def apply_decisions(
             continue
 
         try:
-            write_merged_book(primary, merged_fm, merged_body, primary_fingerprint)
+            write_merged_book(
+                primary,
+                merged_fm,
+                merged_body,
+                primary_fingerprint,
+                secondary_path=secondary,
+            )
         except NoteChanged:
             # The primary was edited after the merge read it. The merged text
             # describes a note that no longer says that, so nothing is written

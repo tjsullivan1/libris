@@ -744,6 +744,9 @@ def test_a_stamped_date_is_written_as_the_shelf_writes_one(tmp_path):
 # unmodelled `date_published_year` sits in its alphabetical place too.
 OBSIDIAN_NOTE = (
     "---\n"
+    "aliases:\n"
+    "  - \"Brotopia: Breaking Up the Boys' Club of Silicon Valley, a Title Long "
+    'Enough That PyYAML Would Fold It"\n'
     "authors:\n"
     "  - Emily Chang\n"
     '  - "#1 Co-Author"\n'

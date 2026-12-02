@@ -2113,9 +2113,13 @@ def test_merge_keeps_the_secondary_when_the_primary_is_removed_mid_merge(
 
     real_write = cli_module.write_merged_book
 
-    def _primary_removed(primary_path, merged_frontmatter, merged_body, *args):
+    def _primary_removed(
+        primary_path, merged_frontmatter, merged_body, *args, **kwargs
+    ):
         primary_path.unlink()
-        return real_write(primary_path, merged_frontmatter, merged_body, *args)
+        return real_write(
+            primary_path, merged_frontmatter, merged_body, *args, **kwargs
+        )
 
     monkeypatch.setattr("libris.cli.write_merged_book", _primary_removed)
 
