@@ -19,9 +19,9 @@ from .note_format import (
     MODELLED_FIELDS,
     SUPERSEDED_IDS_FIELD,
     TemplateSyntaxInMetadata,
+    add_description_callout,
     add_missing_title_heading,
     carries_template_syntax,
-    has_description_callout,
     load_book_frontmatter,
     mint_libris_id,
     normalize_field_value,
@@ -30,7 +30,6 @@ from .note_format import (
     read_libris_ids,
     render_body,
     render_book_note,
-    render_description_callout,
     validate_field_value,
 )
 
@@ -371,7 +370,7 @@ def create_book_note(
             validate_field_value(key, value)
             frontmatter[key] = value
 
-    body = render_body(book.title, "", book.description)
+    body = render_body(book.title, "", book.description, book.authors)
     create_note(file_path, render_book_note(frontmatter, "\n" + body))
     return file_path
 
@@ -1497,15 +1496,13 @@ def update_frontmatter_from_book(file_path: Path, book: BookCandidate) -> bool:
         rest_of_content = repaired
         updated = True
 
-    # Add description to body if missing
-    if book.description and not has_description_callout(rest_of_content):
-        rest_of_content = (
-            rest_of_content.rstrip()
-            + "\n\n"
-            + render_description_callout(book.description)
-            + "\n"
-        )
-        updated = True
+    # The callout is the one part of the body enrichment owns: added where a
+    # note has none, and nothing else in the body touched (ADR 0038).
+    if book.description:
+        with_callout = add_description_callout(rest_of_content, book.description)
+        if with_callout is not None:
+            rest_of_content = with_callout
+            updated = True
 
     if updated:
         # As in ensure_frontmatter_fields: the body carries its own leading

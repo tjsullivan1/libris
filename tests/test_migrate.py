@@ -256,7 +256,9 @@ def test_migrating_a_note_mints_an_id_regroups_and_restructures(tmp_path):
 
     # Then the note gains an identity, a title heading and a collapsed blurb
     assert "libris_id: 01" in plan.migrated
-    assert "# Dune\n\n## Notes\n\nmy prose" in plan.migrated
+    # in the one layout Libris renders, OSK's since ADR 0038
+    assert "# Dune\n\n- Author(s):" in plan.migrated
+    assert "## Key ideas\nmy prose\n" in plan.migrated
     assert "> [!abstract]- Description\n> blurb" in plan.migrated
 
     # And the field a plugin added survives untouched

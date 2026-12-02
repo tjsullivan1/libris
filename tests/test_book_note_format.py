@@ -5,14 +5,23 @@ Today they change nothing, and these tests hold them to that: a note read and
 written back through them is the note that was there.
 """
 
-from libris.markdown import split_frontmatter
+import pytest
+
+from libris.api import BookCandidate
+from libris.markdown import (
+    create_book_note,
+    split_frontmatter,
+    update_frontmatter_from_book,
+)
 from libris.note_format import (
     READER_HEADING,
+    add_description_callout,
     add_missing_title_heading,
     load_book_frontmatter,
     merge_bodies,
     render_body,
     render_book_note,
+    split_body,
     title_heading,
 )
 
@@ -78,22 +87,31 @@ def test_the_body_is_rendered_exactly_as_given():
     assert written == "---\ntitle: Dune\n---\n" + body
 
 
-def test_a_body_opening_at_the_readers_section_gains_the_title_heading():
-    # Given a body that starts at the reader's section and has no H1
-    body = f"\n\n{READER_HEADING}\n\nMy notes.\n"
+@pytest.mark.parametrize(
+    "opening",
+    [
+        # OSK's layout, which starts below the H1 with who wrote the book
+        "- Author(s): Frank Herbert\n- Link:\n\n## Description\n",
+        # the layout before ADR 0038, still on notes the migration has not reached
+        "## Notes\n\nMy notes.\n",
+    ],
+)
+def test_a_body_opening_where_the_layout_does_gains_the_title_heading(opening):
+    # Given a body that starts where the layout starts below its H1, with no H1
+    body = f"\n\n{opening}"
 
     # When the missing heading is repaired
     repaired = add_missing_title_heading(body, "Dune")
 
     # Then the title heading goes above it, and the blank lines that opened the
     # body go rather than sitting between the heading and its section
-    assert repaired == f"\n# Dune\n\n{READER_HEADING}\n\nMy notes.\n"
+    assert repaired == f"\n# Dune\n\n{opening}"
 
 
 def test_a_body_with_any_h1_of_its_own_is_left_alone():
-    # Given a body that starts at the reader's section but carries an H1 later,
+    # Given a body that starts where the layout does but carries an H1 later,
     # which may be the reader's own heading
-    body = f"{READER_HEADING}\n\n# Highlights\n\nA quote.\n"
+    body = "- Author(s): Frank Herbert\n\n## Key ideas\n# Highlights\n\nA quote.\n"
 
     # Then there is nothing to repair
     assert add_missing_title_heading(body, "Dune") is None
@@ -101,7 +119,7 @@ def test_a_body_with_any_h1_of_its_own_is_left_alone():
 
 def test_a_body_is_not_repaired_without_a_title_to_repair_it_with():
     # Given a body that would need the repair
-    body = f"{READER_HEADING}\n\nMy notes.\n"
+    body = "- Author(s): Frank Herbert\n- Link:\n"
 
     # Then a missing or non-text title repairs nothing
     assert add_missing_title_heading(body, None) is None
@@ -117,12 +135,140 @@ def test_a_body_not_opening_at_the_readers_section_is_left_alone():
     assert add_missing_title_heading(body, "Dune") is None
 
 
-def test_a_new_body_opens_with_the_title_heading_then_the_readers_section():
+_OSK_BODY = (
+    "# Dune\n"
+    "\n"
+    "- Author(s): Frank Herbert, Brian Herbert\n"
+    "- Link:\n"
+    "\n"
+    "## Description\n"
+    "> [!abstract]- Description\n"
+    "> A desert planet.\n"
+    "\n"
+    "## Quotes\n"
+    "```dataview\n"
+    "LIST FROM #type/quote AND [[]] SORT file.name ASC\n"
+    "```\n"
+    "\n"
+    "## Key ideas\n"
+    "\n"
+    "## References\n"
+    "-\n"
+    "\n"
+    "## Related\n"
+    "-\n"
+)
+
+
+def test_a_new_body_has_osks_layout_exactly():
     # When a body is rendered for a new note
+    body = render_body(
+        "Dune", "", "A desert planet.", ["Frank Herbert", "Brian Herbert"]
+    )
+
+    # Then it is OSK's layout, opening with the title as its H1 (ADR 0038)
+    assert body == _OSK_BODY
+    assert body.startswith(f"{title_heading('Dune')}\n")
+
+
+def test_a_new_body_without_a_description_keeps_the_empty_section():
+    # When a body is rendered with no blurb and no authors
     body = render_body("Dune", "", None)
 
-    # Then it is the title heading, then the reader's section
-    assert body == f"{title_heading('Dune')}\n\n{READER_HEADING}\n"
+    # Then the Description section is there to fill and the Author(s) line is
+    # empty, not missing
+    assert "- Author(s):\n- Link:\n\n## Description\n\n## Quotes\n" in body
+
+
+def test_no_rendered_body_serializes_its_quotes_query():
+    # When a body is rendered
+    body = render_body("Dune", "Mine.", "A desert planet.", ["Frank Herbert"])
+
+    # Then Quotes is a live dataview block, never the comment the
+    # dataview-serializer plugin would expand by rewriting the file (ADR 0015)
+    assert "QueryToSerialize" not in body
+    assert "```dataview\n" in body
+
+
+def test_the_readers_writing_goes_under_key_ideas():
+    # When a body is rendered with the reader's prose
+    body = render_body("Dune", "Spice is the point.", None, ["Frank Herbert"])
+
+    # Then it sits under the reader's own section
+    assert f"{READER_HEADING}\nSpice is the point.\n\n## References" in body
+
+
+@pytest.mark.parametrize(
+    ("prose", "description"),
+    [
+        ("", None),
+        ("", "A desert planet."),
+        ("Spice is the point.", "A desert planet.\n\nSecond paragraph."),
+        (
+            "# Highlights\n\nA quote.\n\n## Abandoned - postmortem (2026-01-01)\n"
+            "Too long.",
+            None,
+        ),
+    ],
+)
+def test_splitting_an_osk_body_gives_back_what_rendered_it(prose, description):
+    # Given an OSK body rendered from the reader's writing and a blurb
+    body = render_body("Dune", prose, description, ["Frank Herbert"])
+
+    # When the reader's writing is separated from the blurb
+    # Then each comes back as it went in, the scaffolding with neither
+    assert split_body(body, ("Dune",)) == (prose, description)
+
+
+def test_splitting_keeps_what_the_reader_put_in_their_lists_and_link():
+    # Given an OSK body whose Link and References the reader filled in
+    body = (
+        _OSK_BODY.replace("- Link:\n", "- Link: https://example.org\n")
+        .replace("## References\n-\n", "## References\n- [[Children of Dune]]\n")
+        .replace("## Key ideas\n", "## Key ideas\nMine.\n")
+    )
+
+    # When the reader's writing is separated from the blurb
+    prose, description = split_body(body, ("Dune",))
+
+    # Then what they wrote stays theirs, and only the blurb is the API's
+    assert description == "A desert planet."
+    assert prose == (
+        "- Link: https://example.org\n\nMine.\n\n## References\n- [[Children of Dune]]"
+    )
+
+
+def test_enrichment_adds_a_missing_callout_under_the_description_heading():
+    # Given an OSK body whose Description section is still empty
+    body = render_body("Dune", "Mine.", None, ["Frank Herbert"])
+
+    # When enrichment adds the blurb
+    enriched = add_description_callout(body, "A desert planet.")
+
+    # Then the callout lands under the heading and nothing else changes
+    assert enriched == render_body(
+        "Dune", "Mine.", "A desert planet.", ["Frank Herbert"]
+    )
+
+
+def test_enrichment_leaves_a_body_that_already_has_a_callout():
+    # Then a note that has its blurb is not given a second
+    assert add_description_callout(_OSK_BODY, "Another blurb.") is None
+
+
+def test_enrichment_puts_a_description_section_before_the_first_section():
+    # Given a body with no Description section at all
+    body = "# Dune\n\n## Notes\n\nMine.\n"
+
+    # When enrichment adds the blurb
+    enriched = add_description_callout(body, "A desert planet.")
+
+    # Then a Description section goes in above the first section, and the
+    # reader's writing below it is untouched
+    assert enriched == (
+        "# Dune\n\n## Description\n> [!abstract]- Description\n> A desert planet."
+        "\n\n## Notes\n\nMine.\n"
+    )
 
 
 def test_merging_bodies_keeps_both_readers_writing_and_drops_old_descriptions():
@@ -137,4 +283,47 @@ def test_merging_bodies_keeps_both_readers_writing_and_drops_old_descriptions():
     assert merged == (
         "## Notes\n\nMine.\n\n---\n\n**Merged from duplicate entry:**\n\n"
         "## Notes\n\nTheirs."
+    )
+
+
+def test_a_new_book_note_on_disk_has_osks_layout(tmp_path):
+    # Given a book found in the catalogue
+    book = BookCandidate(
+        title="Dune",
+        authors=["Frank Herbert", "Brian Herbert"],
+        description="A desert planet.",
+    )
+
+    # When its note is created
+    path = create_book_note(book, tmp_path)
+
+    # Then the body below the frontmatter is OSK's layout, exactly
+    split = split_frontmatter(path.read_text(encoding="utf-8"))
+    assert split is not None
+    assert split[1] == "\n" + _OSK_BODY
+
+
+def test_re_enriching_changes_only_the_callout(tmp_path):
+    # Given an OSK note with no blurb yet, whose reader wrote Key ideas and an
+    # OSK skill added a postmortem before References
+    body = render_body("Dune", "Spice is the point.\n\n  indented, kept", None)
+    body = body.replace(
+        "## References\n",
+        "## Abandoned - postmortem (2026-01-01)\nToo slow.\n\n## References\n",
+    )
+    path = tmp_path / "Dune - Frank Herbert.md"
+    path.write_text(f"---\ntitle: Dune\nisbn:\n---\n\n{body}", encoding="utf-8")
+
+    # When it is enriched from the catalogue
+    update_frontmatter_from_book(
+        path,
+        BookCandidate(title="Dune", authors=["Frank Herbert"], description="A blurb."),
+    )
+
+    # Then the body differs only by the callout under Description
+    split = split_frontmatter(path.read_text(encoding="utf-8"))
+    assert split is not None
+    callout = "> [!abstract]- Description\n> A blurb.\n"
+    assert split[1] == "\n" + body.replace(
+        "## Description\n", f"## Description\n{callout}"
     )

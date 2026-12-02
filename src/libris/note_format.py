@@ -10,6 +10,7 @@ See ADR 0005, ADR 0009, ADR 0011 and ADR 0012.
 """
 
 import re
+from collections.abc import Sequence
 from datetime import date, datetime, time, timezone
 from typing import Any
 
@@ -308,12 +309,44 @@ _DESCRIPTION_HEADING = re.compile(r"^#{1,6}[ \t]*Description[ \t]*$", re.MULTILI
 _CALLOUT_HEADING = re.compile(
     r"^>[ \t]*\[!abstract\]-?[ \t]*Description[ \t]*$", re.MULTILINE
 )
-# The heading over the reader's own writing. Named once: two repair paths each
-# spelled it, and the body layout is about to change under them (ADR 0038).
-READER_SECTION = "Notes"
+# The heading over the reader's own writing, the role `## Notes` had before the
+# Shelf took OSK's layout (ADR 0038). Named once, here, with the rest of it.
+READER_SECTION = "Key ideas"
 READER_HEADING = f"## {READER_SECTION}"
+# The reader's section in the layout before ADR 0038, still on notes the
+# migration has not reached.
+_LEGACY_READER_SECTION = "Notes"
 
-_NOTES_HEADING = re.compile(rf"^#{{1,6}}[ \t]*{READER_SECTION}[ \t]*$", re.MULTILINE)
+# OSK's Book Note body, below the H1 (ADR 0038). Libris owns the H1 and the
+# description callout; every other section is the reader's once it exists.
+DESCRIPTION_HEADING = "## Description"
+_AUTHOR_LINE_PREFIX = "- Author(s):"
+_EMPTY_LINK_LINE = "- Link:"
+# A live query, evaluated when read. Never OSK's `QueryToSerialize` comment: the
+# dataview-serializer plugin expands that by writing into the file, so every
+# note would change whenever it ran and the Shelf would never settle (ADR 0015).
+QUOTES_SECTION = (
+    "## Quotes\n```dataview\nLIST FROM #type/quote AND [[]] SORT file.name ASC\n```"
+)
+_EMPTY_LIST_SECTIONS = ("## References\n-", "## Related\n-")
+
+_NOTES_HEADING = re.compile(
+    rf"^#{{1,6}}[ \t]*(?:{READER_SECTION}|{_LEGACY_READER_SECTION})[ \t]*(?:\n|\Z)",
+    re.MULTILINE,
+)
+_BARE_DESCRIPTION_HEADING = re.compile(r"^##[ \t]+Description[ \t]*$", re.MULTILINE)
+_FIRST_SECTION = re.compile(r"^##[ \t]+\S", re.MULTILINE)
+# The parts of OSK's layout that hold nothing of the reader's: Libris writes
+# them, or they are still empty. Each is taken with the blank lines after it.
+# A Link the reader filled in, or a References list with an entry, is theirs
+# and stays.
+_SCAFFOLD = [
+    re.compile(rf"^{re.escape(piece)}[ \t]*(?:\n|\Z)(?:[ \t]*\n)*", re.MULTILINE)
+    for piece in (DESCRIPTION_HEADING, QUOTES_SECTION, *_EMPTY_LIST_SECTIONS)
+] + [
+    re.compile(r"^- Author\(s\):.*(?:\n|\Z)(?:[ \t]*\n)*", re.MULTILINE),
+    re.compile(r"^- Link:[ \t]*(?:\n|\Z)(?:[ \t]*\n)*", re.MULTILINE),
+]
 _H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 # Any H1 at all, however it is spaced, which is what the title repair asks:
 # whether the reader already has a top-level heading of their own.
@@ -673,8 +706,10 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
     reader's own writing into the blurb.
 
     Understands the shapes this vault holds: with and without an H1, description
-    under a heading or already inside a callout, in either order. Headings the
-    reader added stay with their content in the prose.
+    under a heading or already inside a callout, in either order, and OSK's
+    layout (ADR 0038), whose Author(s) line, Quotes query and still-empty lists
+    are Libris's scaffolding rather than prose. Headings the reader added stay
+    with their content in the prose.
 
     Args:
         body: Everything after the closing frontmatter fence.
@@ -703,6 +738,8 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         remainder = body[: heading.start()] + after[end:]
 
     prose = _strip_title_heading(remainder, titles)
+    for scaffold in _SCAFFOLD:
+        prose = scaffold.sub("", prose, count=1)
     prose = _NOTES_HEADING.sub("", prose)
     return prose.strip(), (description or None)
 
@@ -758,24 +795,73 @@ def _take_callout(text: str) -> tuple[str, str]:
     return "\n".join(quoted).strip(), "".join(lines[consumed:])
 
 
-def render_body(title: str, prose: str, description: str | None) -> str:
-    """Render a Book Note body: title, then the reader's notes, then the blurb.
+def render_body(
+    title: str,
+    prose: str,
+    description: str | None,
+    authors: Sequence[str] = (),
+) -> str:
+    """Render a Book Note body in OSK's layout (ADR 0038).
+
+    The title, who wrote it, the blurb, a live query for the book's quotes, the
+    reader's Key ideas, and empty References and Related lists for them to fill.
 
     Args:
         title: The book's title, which becomes the H1 the linter reads for an
-            alias (ADR 0012).
-        prose: Whatever the reader wrote.
+            alias (ADR 0012). The title, never the filename.
+        prose: Whatever the reader wrote, which goes under Key ideas.
         description: The description from an external source, if any.
+        authors: The book's authors, for the Author(s) line.
 
     Returns:
         The body, ending in a single newline.
     """
-    sections = [title_heading(title), READER_HEADING]
-    if prose:
-        sections.append(prose)
+    names = ", ".join(escape_template_syntax(a) for a in authors if a)
+    author_line = f"{_AUTHOR_LINE_PREFIX} {names}" if names else _AUTHOR_LINE_PREFIX
+    description_section = DESCRIPTION_HEADING
     if description:
-        sections.append(render_description_callout(description))
+        description_section += "\n" + render_description_callout(description)
+    reader_section = READER_HEADING + (f"\n{prose}" if prose else "")
+    sections = [
+        title_heading(title),
+        f"{author_line}\n{_EMPTY_LINK_LINE}",
+        description_section,
+        QUOTES_SECTION,
+        reader_section,
+        *_EMPTY_LIST_SECTIONS,
+    ]
     return "\n\n".join(sections) + "\n"
+
+
+def add_description_callout(body: str, description: str) -> str | None:
+    """Put a description callout into a note that has none.
+
+    Changes nothing else in the body. The callout goes under the note's
+    `## Description` heading; a note without one gets the heading and callout
+    before its first section, or at the end when it has no sections.
+
+    Args:
+        body: Everything after the closing frontmatter fence.
+        description: The description to add.
+
+    Returns:
+        The body with the callout added, or None when it already has one or
+        there is no description.
+    """
+    if not description.strip() or has_description_callout(body):
+        return None
+    callout = render_description_callout(description)
+
+    heading = _BARE_DESCRIPTION_HEADING.search(body)
+    if heading is not None:
+        return f"{body[: heading.end()]}\n{callout}{body[heading.end() :]}"
+
+    section = _FIRST_SECTION.search(body)
+    if section is not None:
+        start = section.start()
+        return f"{body[:start]}{DESCRIPTION_HEADING}\n{callout}\n\n{body[start:]}"
+
+    return f"{body.rstrip()}\n\n{DESCRIPTION_HEADING}\n{callout}\n"
 
 
 def title_heading(title: str) -> str:
@@ -791,12 +877,13 @@ def title_heading(title: str) -> str:
 
 
 def add_missing_title_heading(body: str, title: object) -> str | None:
-    """Put the title heading above a body that opens with the reader's section.
+    """Put the title heading above a body that opens with the layout's own start.
 
-    A note whose body starts at the reader's heading with no H1 anywhere lost its
-    title heading somewhere, and the linter reads the first heading as the title
-    (ADR 0012). A body that already has an H1 is left alone, because that heading
-    may be the reader's own.
+    A note whose body starts where the layout does below its H1 - the Author(s)
+    line, or the reader's section in the layout before ADR 0038 - with no H1
+    anywhere lost its title heading somewhere, and the linter reads the first
+    heading as the title (ADR 0012). A body that already has an H1 is left
+    alone, because that heading may be the reader's own.
 
     Args:
         body: Everything after the closing frontmatter fence.
@@ -811,7 +898,7 @@ def add_missing_title_heading(body: str, title: object) -> str | None:
     if (
         isinstance(title, str)
         and title
-        and stripped.startswith(READER_HEADING)
+        and stripped.startswith((_AUTHOR_LINE_PREFIX, f"## {_LEGACY_READER_SECTION}"))
         and not _ANY_H1.search(stripped)
     ):
         return f"\n{title_heading(title)}\n\n{stripped}"
