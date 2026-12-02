@@ -29,7 +29,7 @@ from .markdown import (
     split_frontmatter,
 )
 from .note_format import (
-    FORMAT_VALUES,
+    CONSUMED_VIA_VALUES,
     LEAKED_HEADINGS,
     MODELLED_FIELDS,
     dump_frontmatter_yaml,
@@ -38,7 +38,7 @@ from .note_format import (
     is_isbn10,
     mint_libris_id,
     parse_frontmatter_yaml,
-    read_formats,
+    read_consumed_via,
     read_isbn,
     render_body,
     split_body,
@@ -413,9 +413,9 @@ def plan_note_format_migration(path: Path) -> NoteMigration:
         # rewrite safely.
         return NoteMigration(path=path, original=original, migrated=original)
 
-    formats = read_formats(current.get("format"))
+    formats = read_consumed_via(current.get("format"))
 
-    unknown = [name for name in formats if name not in FORMAT_VALUES]
+    unknown = [name for name in formats if name not in CONSUMED_VIA_VALUES]
     if unknown:
         # Guessing what an unknown format meant is exactly the silent wrongness
         # ADR 0003 refuses, so it is reported and left alone.

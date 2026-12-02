@@ -116,7 +116,7 @@ def test_a_field_holding_several_values_is_marked_as_such(field):
     row = _field_row(field)
     assert row is not None, f"{field} has no row in the README's Schema section."
 
-    # Then its row says so. `status: [Read]` is refused and `format: Audiobook`
+    # Then its row says so. `status: [Read]` is refused and `consumed_via: Audiobook`
     # is repaired, and the difference is not guessable from a flat list.
     assert "list" in row.lower(), (
         f"{field} holds several values at once and its README row does not say so."

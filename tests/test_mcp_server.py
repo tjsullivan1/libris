@@ -427,9 +427,10 @@ def test_a_bare_string_format_is_reported_not_dropped(shelved):
     )
     raw = note.path.read_text(encoding="utf-8")
     # The fixture edits the note as Libris spells it; a new spelling must fail here.
-    assert "\nformat:\n" in raw
+    assert "\nconsumed_via:\n" in raw
     note.path.write_text(
-        raw.replace("\nformat:\n", "\nformat: physical\n", 1), encoding="utf-8"
+        raw.replace("\nconsumed_via:\n", "\nconsumed_via: physical\n", 1),
+        encoding="utf-8",
     )
 
     # When the book is searched for
@@ -438,7 +439,7 @@ def test_a_bare_string_format_is_reported_not_dropped(shelved):
     # Then the format is reported, and in the Library's own casing. Reaching into
     # the frontmatter and testing isinstance(list) returned no format at all for
     # these notes, which would tell an agent a book has none recorded.
-    assert answer["books"][0]["format"] == ["Physical"]
+    assert answer["books"][0]["consumed_via"] == ["Physical"]
 
 
 class _OneVolume:
@@ -766,7 +767,7 @@ def test_a_remote_update_is_queued_and_says_so(shelved: Path) -> None:
     ("arguments", "said"),
     [
         ({"libris_id": "01J0000000000000000000000Z", "status": "Read"}, "No Book"),
-        ({"status": "Read", "format": []}, "format"),
+        ({"status": "Read", "consumed_via": []}, "consumed_via"),
     ],
     ids=["unknown id", "empty value"],
 )

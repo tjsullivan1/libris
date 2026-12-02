@@ -24,7 +24,7 @@ import yaml
 # diverge are date coercion and duplicate keys. Rather than assume, both loaders
 # were run over every note on the real Shelf and compared structurally, types
 # included: 3,063 notes, zero disagreements, with 3,055 `date_added`, 2,200
-# `date_published` and 686 `date_finished` values coerced to `date` identically.
+# `published_on` and 686 `date_finished` values coerced to `date` identically.
 # (They are now built into text instead, by both loaders alike - ADR 0030.)
 #
 # CSafeLoader exists only when PyYAML was built against libyaml, which the
@@ -35,7 +35,7 @@ _HAVE_LIBYAML = hasattr(yaml, "CSafeLoader")
 # `datetime.date` and leaves a quoted one a string, so the type a field held
 # depended on who wrote it: 3,055 `date_added` values were dates and 13 strings,
 # and comparing the two either raised or quietly disagreed (#143).
-# `date_published` settles it, since 759 of its values are a year or a month
+# `published_on` settles it, since 759 of its values are a year or a month
 # that no `date` can hold. Resolution is left alone - the value is still
 # recognised as a timestamp - and only what it is built into changes.
 _TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"
@@ -223,26 +223,33 @@ def render_book_note(data: dict[str, Any], body: str) -> str:
 IDENTITY_FIELDS = ("libris_id", "title", "authors")
 BIBLIOGRAPHIC_FIELDS = (
     "isbn",
-    "page_count",
-    "date_published",
+    "pages",
+    "published_on",
     "google_books_id",
-    "cover_thumbnail",
-    "genres",
-    "series",
+    "cover",
+    "categories",
+    "franchise",
 )
-READING_FIELDS = ("status", "priority", "rating", "format", "tags", "referred_by")
+READING_FIELDS = (
+    "status",
+    "priority",
+    "rating",
+    "consumed_via",
+    "tags",
+    "referred_by",
+)
 
 # The values these fields may hold, taken from the vault rather than from what
 # the code used to assume (ADR 0005). Measured across all 3,136 notes: status
-# and priority already held nothing else. `format` held eleven shapes across
+# and priority already held nothing else. `consumed_via` held eleven shapes across
 # two types and joined them once ADR 0017 settled what it is.
 STATUS_VALUES = ("To Read", "Reading", "Read", "Not To Read")
 PRIORITY_VALUES = ("Low", "Medium", "High")
-FORMAT_VALUES = ("Physical", "Ebook", "Audiobook")
+CONSUMED_VIA_VALUES = ("Physical", "Ebook", "Audiobook")
 FIELD_VOCABULARIES = {
     "status": STATUS_VALUES,
     "priority": PRIORITY_VALUES,
-    "format": FORMAT_VALUES,
+    "consumed_via": CONSUMED_VIA_VALUES,
 }
 
 # Fields that hold several values at once. Everything else is a scalar, so a
@@ -263,14 +270,16 @@ READER_FIELDS = frozenset(
         "referred_by",
         "date_started",
         "date_finished",
-        "format",
+        "consumed_via",
         "tags",
     }
 )
 
 # `aliases` is Obsidian's, not modelled here, but it genuinely holds several
 # values and a merge should combine them rather than keep one side's.
-MULTI_VALUED_FIELDS = frozenset({"authors", "genres", "tags", "format", "aliases"})
+MULTI_VALUED_FIELDS = frozenset(
+    {"authors", "categories", "tags", "consumed_via", "aliases"}
+)
 DATE_FIELDS = ("date_added", "date_started", "date_finished")
 # The dates a person states rather than the Library recording them, and so the
 # ones a write is checked for (#214).
@@ -452,7 +461,7 @@ def read_libris_ids(value: object) -> list[str]:
 
     Frontmatter arrives from YAML and may hold any shape. This vault writes
     list-shaped fields as bare strings often enough to matter - 1,341 notes do
-    it with `format` - and a bare string here is especially dangerous, because
+    it with `consumed_via` - and a bare string here is especially dangerous, because
     iterating one yields characters that each look like an identity.
 
     Args:
@@ -551,35 +560,35 @@ def is_isbn10(value: str) -> bool:
     return total % 11 == 0
 
 
-def read_formats(value: object) -> list[str]:
-    """Read a `format` value into the list of media it means (ADR 0017).
+def read_consumed_via(value: object) -> list[str]:
+    """Read a `consumed_via` value into the list of media it means (ADR 0017).
 
     The Shelf holds this field in two shapes, written by two different tools:
     Libris wrote a bare string, Obsidian's property editor writes a list. Both
     read the same way here, and case is repaired, because "audiobook" names a
-    real format and refusing it would only punish the reader for the help text
+    real medium and refusing it would only punish the reader for the help text
     Libris used to print.
 
     Args:
         value: Whatever the frontmatter or a caller held.
 
     Returns:
-        The formats named, title-cased and without blanks. Anything that is
-        neither a string nor a list names no format at all.
+        The media named, title-cased and without blanks. Anything that is
+        neither a string nor a list names no medium at all.
     """
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list):
         return []
 
-    formats: list[str] = []
+    media: list[str] = []
     for item in value:
         if not isinstance(item, str):
             continue
         name = item.strip().title()
-        if name and name not in formats:
-            formats.append(name)
-    return formats
+        if name and name not in media:
+            media.append(name)
+    return media
 
 
 def normalize_field_value(field: str, value: object) -> object:
@@ -595,10 +604,10 @@ def normalize_field_value(field: str, value: object) -> object:
     Returns:
         The normalized value, or the original for fields with no shape rule.
     """
-    if field != "format":
+    if field != "consumed_via":
         return value
-    formats = read_formats(value)
-    return formats or None
+    media = read_consumed_via(value)
+    return media or None
 
 
 def mint_libris_id(date_added: object) -> str:

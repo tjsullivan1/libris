@@ -502,10 +502,10 @@ def search(
         typer.echo(f"  Author(s): {authors_str}")
         if book.isbn:
             typer.echo(f"  ISBN:      {book.isbn}")
-        if book.published_date:
-            typer.echo(f"  Published: {book.published_date}")
-        if book.page_count:
-            typer.echo(f"  Pages:     {book.page_count}")
+        if book.published_on:
+            typer.echo(f"  Published: {book.published_on}")
+        if book.pages:
+            typer.echo(f"  Pages:     {book.pages}")
         typer.echo()
 
 
@@ -515,9 +515,9 @@ def add(
     status: str = typer.Option("To Read", "--status", "-s", help="Reading status"),
     medium: list[str] = typer.Option(
         None,
-        "--format",
-        "-f",
-        help="Format you have this book in; repeat for more than one "
+        "--consumed-via",
+        "-c",
+        help="How you read this book; repeat for more than one "
         "(Physical, Ebook, Audiobook)",
     ),
     rating: int | None = typer.Option(
@@ -541,7 +541,8 @@ def add(
         validate_field_value("status", status)
         if medium:
             validate_field_value(
-                "format", normalize_field_value("format", list(medium))
+                "consumed_via",
+                normalize_field_value("consumed_via", list(medium)),
             )
         validate_field_value("date_started", date_started)
         validate_field_value("date_finished", date_finished)
@@ -575,7 +576,7 @@ def add(
     # Build overrides from CLI options
     overrides = {"status": status}
     if medium:
-        overrides["format"] = list(medium)
+        overrides["consumed_via"] = list(medium)
     if rating is not None:
         overrides["rating"] = rating
     if referred_by is not None:
@@ -1130,9 +1131,9 @@ def _enrich_interactive(file_path: Path, results: list | None = None) -> bool:
 # Fields that are only populated via Google Books enrichment.
 _API_SOURCED_FIELDS = (
     "google_books_id",
-    "cover_thumbnail",
-    "date_published",
-    "page_count",
+    "cover",
+    "published_on",
+    "pages",
 )
 
 
@@ -1141,7 +1142,7 @@ def _needs_enrichment(fm: dict) -> bool:
 
     A book is considered already enriched if *any* API-sourced field has a
     non-empty value — this covers cases where google_books_id was not captured
-    but other fields (thumbnail, published_date, etc.) were filled by an
+    but other fields (cover, published_on, etc.) were filled by an
     earlier enrichment.
     """
     return not any(fm.get(f) for f in _API_SOURCED_FIELDS)
@@ -2052,7 +2053,9 @@ def repair(
 
 @app.command()
 def export(
-    format: str = typer.Option(
+    # Named for what it is, so the parameter cannot be mistaken for the field
+    # once called `format` (ADR 0038). The flag the user types is unchanged.
+    output_format: str = typer.Option(
         "json", "--format", "-f", help="json (lossless) or csv (a spreadsheet view)"
     ),
     out: str | None = typer.Option(
@@ -2079,11 +2082,11 @@ def export(
     import csv
     import io
 
-    chosen = format.strip().lower()
+    chosen = output_format.strip().lower()
     if chosen not in ("json", "csv"):
         # Named rather than defaulted quietly: an export that silently wrote
         # something other than what was asked for is worse than no export.
-        typer.echo(f"No such format: {format!r}. Use json or csv.")
+        typer.echo(f"No such format: {output_format!r}. Use json or csv.")
         raise typer.Exit(code=1)
 
     vault_path = _require_vault_path()

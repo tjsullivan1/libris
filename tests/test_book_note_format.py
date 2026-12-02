@@ -29,15 +29,15 @@ _SHELF_NOTE = (
     "  - Frank Herbert\n"
     "  - Brian Herbert\n"
     'isbn: "0786937521"\n'
-    "page_count: 412\n"
-    'date_published: "1965"\n'
-    "genres:\n"
+    "pages: 412\n"
+    'published_on: "1965"\n'
+    "categories:\n"
     "  - Fiction\n"
-    "series:\n"
+    "franchise:\n"
     "status: Read\n"
     "priority:\n"
     "rating: 4\n"
-    "format:\n"
+    "consumed_via:\n"
     "  - Audiobook\n"
     "tags: Book\n"
     "date_added: 2020-05-05\n"

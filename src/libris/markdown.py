@@ -25,7 +25,7 @@ from .note_format import (
     load_book_frontmatter,
     mint_libris_id,
     normalize_field_value,
-    read_formats,
+    read_consumed_via,
     read_isbn,
     read_libris_ids,
     render_body,
@@ -45,7 +45,7 @@ DEFAULT_FRONTMATTER = {
 
 # Maps legacy/extraneous field names to their canonical counterparts.
 FIELD_MIGRATIONS = {
-    "Type Read": "format",
+    "Type Read": "consumed_via",
     "Rating out of 5": "rating",
     "Referred From": "referred_by",
     "Date Read": "date_finished",
@@ -54,8 +54,8 @@ FIELD_MIGRATIONS = {
     "Author": "authors",
     # Names this code wrote before ADR 0005 settled the canonical vocabulary.
     "author": "authors",
-    "published_date": "date_published",
-    "thumbnail": "cover_thumbnail",
+    "published_date": "published_on",
+    "thumbnail": "cover",
 }
 
 
@@ -351,11 +351,11 @@ def create_book_note(
         "title": book.title,
         "authors": book.authors,
         "isbn": book.isbn,
-        "page_count": book.page_count,
-        "date_published": book.published_date,
+        "pages": book.pages,
+        "published_on": book.published_on,
         "google_books_id": book.google_books_id,
-        "cover_thumbnail": book.thumbnail,
-        "genres": book.genres,
+        "cover": book.cover,
+        "categories": book.categories,
         "status": status,
         "date_added": added.isoformat(),
     }
@@ -1287,13 +1287,13 @@ def ensure_frontmatter_fields(
         data["authors"] = [data["authors"]]
         updated = True
 
-    # Repair format's shape and case, the same way authors is repaired above.
+    # Repair consumed_via's shape and case, the same way authors is repaired above.
     # Obsidian writes this field too and Libris cannot guard it there, so the
     # rule is applied on every pass rather than once in a migration (ADR 0017).
-    if "format" in data:
-        formats = read_formats(data["format"]) or None
-        if formats != data["format"]:
-            data["format"] = formats
+    if "consumed_via" in data:
+        media = read_consumed_via(data["consumed_via"]) or None
+        if media != data["consumed_via"]:
+            data["consumed_via"] = media
             updated = True
 
     # Standardize title casing and strip annotations
@@ -1328,11 +1328,11 @@ _BOOK_TO_FRONTMATTER = {
     "title": "title",
     "authors": "authors",
     "isbn": "isbn",
-    "page_count": "page_count",
-    "published_date": "date_published",
+    "pages": "pages",
+    "published_on": "published_on",
     "google_books_id": "google_books_id",
-    "thumbnail": "cover_thumbnail",
-    "genres": "genres",
+    "cover": "cover",
+    "categories": "categories",
     "description": None,  # handled separately (body, not frontmatter)
 }
 

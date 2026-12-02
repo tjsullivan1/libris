@@ -91,11 +91,11 @@ def test_every_line_of_a_description_callout_is_escaped():
     [
         ("title", f"Dune {PAYLOAD}"),
         ("authors", ["Frank Herbert", PAYLOAD]),
-        ("genres", ["Fiction", PAYLOAD]),
+        ("categories", ["Fiction", PAYLOAD]),
         ("isbn", PAYLOAD),
-        ("published_date", PAYLOAD),
+        ("published_on", PAYLOAD),
         ("google_books_id", PAYLOAD),
-        ("thumbnail", f"https://example.com/{PAYLOAD}"),
+        ("cover", f"https://example.com/{PAYLOAD}"),
     ],
 )
 def test_a_candidate_with_template_syntax_in_its_frontmatter_is_refused(
@@ -203,7 +203,7 @@ def test_enrichment_skips_a_field_carrying_template_syntax(tmp_path):
     path = create_book_note(replace(DUNE, isbn=None), tmp_path)
     match = replace(
         DUNE,
-        thumbnail=f"https://example.com/{PAYLOAD}",
+        cover=f"https://example.com/{PAYLOAD}",
         description=f"Blurb {PAYLOAD}",
         isbn="9780441013593",
     )
@@ -218,7 +218,7 @@ def test_enrichment_skips_a_field_carrying_template_syntax(tmp_path):
     # And nothing anywhere in the note carries the opener: the cover was
     # skipped, the description escaped
     assert "<%" not in text
-    assert "cover_thumbnail: https://example.com" not in text
+    assert "cover: https://example.com" not in text
     assert "Blurb &lt;%*" in text
 
 

@@ -19,7 +19,7 @@ from libris.api import BookCandidate  # noqa: E402
 from libris.cli import app as cli_app  # noqa: E402
 from libris.markdown import BookNote, create_book_note  # noqa: E402
 from libris.note_format import (  # noqa: E402
-    FORMAT_VALUES,
+    CONSUMED_VIA_VALUES,
     PRIORITY_VALUES,
     STATUS_VALUES,
 )
@@ -445,7 +445,7 @@ def test_lookup_ranks_the_best_described_candidate_first(client, token, monkeypa
         title="Dune",
         authors=["Frank Herbert"],
         isbn="9780441013593",
-        page_count=412,
+        pages=412,
         description="A desert planet.",
     )
     _mock_search(monkeypatch, [sparse, rich])
@@ -876,7 +876,7 @@ def test_fields_reports_the_vocabularies_the_library_defines(client, token):
     fields = response.json()["fields"]
     assert fields["status"]["values"] == list(STATUS_VALUES)
     assert fields["priority"]["values"] == list(PRIORITY_VALUES)
-    assert fields["format"]["values"] == list(FORMAT_VALUES)
+    assert fields["consumed_via"]["values"] == list(CONSUMED_VIA_VALUES)
 
 
 def test_fields_says_which_of_them_hold_several_values(client, token):
@@ -888,7 +888,7 @@ def test_fields_says_which_of_them_hold_several_values(client, token):
     # Then Format is marked as holding several at once and Status as holding
     # one, so the popup does not have to know that from somewhere else
     fields = response.json()["fields"]
-    assert fields["format"]["multi"] is True
+    assert fields["consumed_via"]["multi"] is True
     assert fields["status"]["multi"] is False
     assert fields["priority"]["multi"] is False
 

@@ -137,11 +137,11 @@ def test_search_command_generic(monkeypatch):
             title="The Great Gatsby",
             authors=["F. Scott Fitzgerald"],
             isbn="1234567890123",
-            page_count=180,
-            published_date="1925",
+            pages=180,
+            published_on="1925",
             google_books_id="abc123",
-            thumbnail=None,
-            genres=["Classic"],
+            cover=None,
+            categories=["Classic"],
             description="A novel about Jay Gatsby",
         )
     ]
@@ -172,11 +172,11 @@ def test_search_command_by_author(monkeypatch):
                 title="Dune",
                 authors=["Frank Herbert"],
                 isbn=None,
-                page_count=412,
-                published_date="1965",
+                pages=412,
+                published_on="1965",
                 google_books_id="dune1",
-                thumbnail=None,
-                genres=["Science Fiction"],
+                cover=None,
+                categories=["Science Fiction"],
                 description=None,
             )
         ]
@@ -203,11 +203,11 @@ def test_search_command_by_title(monkeypatch):
                 title="Dune",
                 authors=["Frank Herbert"],
                 isbn=None,
-                page_count=None,
-                published_date=None,
+                pages=None,
+                published_on=None,
                 google_books_id="dune1",
-                thumbnail=None,
-                genres=[],
+                cover=None,
+                categories=[],
                 description=None,
             )
         ]
@@ -233,11 +233,11 @@ def test_search_command_by_isbn(monkeypatch):
                 title="Dune",
                 authors=["Frank Herbert"],
                 isbn="9780441013593",
-                page_count=None,
-                published_date=None,
+                pages=None,
+                published_on=None,
                 google_books_id="dune1",
-                thumbnail=None,
-                genres=[],
+                cover=None,
+                categories=[],
                 description=None,
             )
         ]
@@ -272,11 +272,11 @@ def test_add_command_passes_cli_overrides(monkeypatch, tmp_path):
             title="Dune",
             authors=["Frank Herbert"],
             isbn="9780441013593",
-            page_count=412,
-            published_date="1965",
+            pages=412,
+            published_on="1965",
             google_books_id="dune1",
-            thumbnail=None,
-            genres=["Science Fiction"],
+            cover=None,
+            categories=["Science Fiction"],
             description=None,
         )
     ]
@@ -310,7 +310,7 @@ def test_add_command_passes_cli_overrides(monkeypatch, tmp_path):
             "dune",
             "--status",
             "Read",
-            "--format",
+            "--consumed-via",
             "Audiobook",
             "--rating",
             "5",
@@ -330,7 +330,7 @@ def test_add_command_passes_cli_overrides(monkeypatch, tmp_path):
     assert captured["vault_path"] == tmp_path
     assert captured["overrides"] == {
         "status": "Read",
-        "format": ["Audiobook"],
+        "consumed_via": ["Audiobook"],
         "rating": 5,
         "referred_by": "Alice",
         "tags": "Sci-Fi,Classic",
@@ -490,11 +490,11 @@ def test_add_accepts_more_than_one_format(monkeypatch, tmp_path):
     monkeypatch.setattr("libris.cli.add_book", fake_add_book)
 
     # When both are given
-    result = runner.invoke(app, ["add", "Changes", "-f", "Physical", "-f", "Audiobook"])
+    result = runner.invoke(app, ["add", "Changes", "-c", "Physical", "-c", "Audiobook"])
 
     # Then the CLI can express everything the field holds (ADR 0017)
     assert result.exit_code == 0
-    assert captured["overrides"]["format"] == ["Physical", "Audiobook"]
+    assert captured["overrides"]["consumed_via"] == ["Physical", "Audiobook"]
 
 
 def test_add_refuses_an_unknown_format_before_searching(monkeypatch):
@@ -505,7 +505,7 @@ def test_add_refuses_an_unknown_format_before_searching(monkeypatch):
     monkeypatch.setattr("libris.cli.GoogleBooksClient.search", _never)
 
     # When a book is added with a format the Library does not define
-    result = runner.invoke(app, ["add", "Dune", "-f", "kindle"])
+    result = runner.invoke(app, ["add", "Dune", "-c", "kindle"])
 
     # Then it is refused up front, and the message says what is allowed
     assert result.exit_code != 0

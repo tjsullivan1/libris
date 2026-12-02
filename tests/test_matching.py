@@ -140,9 +140,7 @@ def test_titles_do_not_match_when_either_normalizes_to_empty():
 
 def test_metadata_score_counts_populated_fields():
     # Given a candidate with three of the counted fields populated
-    candidate = _candidate(
-        isbn="9780441013593", page_count=412, description="A desert."
-    )
+    candidate = _candidate(isbn="9780441013593", pages=412, description="A desert.")
 
     # When it is scored
     score = metadata_score(candidate)
@@ -153,7 +151,7 @@ def test_metadata_score_counts_populated_fields():
 
 def test_metadata_score_ignores_empty_values():
     # Given a candidate whose counted fields are empty rather than absent
-    candidate = _candidate(isbn="", page_count=0, genres=[], description=None)
+    candidate = _candidate(isbn="", pages=0, categories=[], description=None)
 
     # When it is scored
     score = metadata_score(candidate)
@@ -179,8 +177,8 @@ def test_metadata_score_ignores_uncounted_fields():
 def test_best_match_picks_the_most_complete_candidate():
     # Given three candidates of differing completeness
     sparse = _candidate(isbn="1")
-    rich = _candidate(isbn="2", page_count=412, genres=["SF"], description="A desert.")
-    middling = _candidate(isbn="3", page_count=412)
+    rich = _candidate(isbn="2", pages=412, categories=["SF"], description="A desert.")
+    middling = _candidate(isbn="3", pages=412)
 
     # When the best is chosen
     chosen = best_match([sparse, rich, middling])
