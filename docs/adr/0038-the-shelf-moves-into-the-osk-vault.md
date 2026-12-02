@@ -96,11 +96,13 @@ Libris does not model.
 
 **Names a person may link are unlinked on read and kept on write.** OSK's author picker writes
 `[[Frank Herbert (Person)|Frank Herbert]]`, and Exocortex already holds 8 linked authors and 73
-linked series entries. Inside Libris `authors` and `franchise` are plain names: the loader
+linked series entries, and 4 notes link `referred_by` (`[[Reddit]]`). Inside Libris `authors`,
+`franchise` and `referred_by` are plain names: the loader
 reduces `[[Target|Name]]` and `[[Name]]` to `Name`, so Matching, filenames and every surface see
 a name. The renderer compares against the note on disk and keeps a link wherever the name it
 stands for has not changed, so a link the person made survives a Libris write. A name Libris sets
-itself (on add or enrichment) is written plain. One function does this for every such field.
+itself (on add or enrichment) is written plain, and so is link syntax handed to Libris: the only
+links written are ones a person made in Obsidian. One function does this for every such field.
 
 **Tags.** No surface reads `tags`, and only `merge` touches them. Inside Libris, `tags` is the
 reader's own tags (`review`, `reread`, about 230 notes). OSK's `zone/areas`,

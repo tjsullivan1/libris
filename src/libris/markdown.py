@@ -24,8 +24,11 @@ from .note_format import (
     add_missing_title_heading,
     carries_template_syntax,
     load_book_frontmatter,
+    migrate_legacy_fields,
     mint_libris_id,
+    name_key,
     normalize_field_value,
+    plain_name,
     read_consumed_via,
     read_isbn,
     read_libris_ids,
@@ -45,21 +48,6 @@ DEFAULT_FRONTMATTER = {
     name: _FRONTMATTER_DEFAULTS.get(name) for name in MODELLED_FIELDS
 }
 
-# Maps legacy/extraneous field names to their canonical counterparts.
-FIELD_MIGRATIONS = {
-    "Type Read": "consumed_via",
-    "Rating out of 5": "rating",
-    "Referred From": "referred_by",
-    "Date Read": "date_finished",
-    "Date Added": "date_added",
-    "Status": "status",
-    "Author": "authors",
-    # Names this code wrote before ADR 0005 settled the canonical vocabulary.
-    "author": "authors",
-    "published_date": "published_on",
-    "thumbnail": "cover",
-}
-
 
 def _normalize_author(name: str) -> str:
     """Reduce an author name as written to the name itself.
@@ -70,10 +58,7 @@ def _normalize_author(name: str) -> str:
     Returns:
         The plain name, with runs of whitespace collapsed.
     """
-    unlinked = re.sub(r"^\[\[(.+?)\]\]$", r"\1", name.strip())
-    if "|" in unlinked:
-        unlinked = unlinked.split("|", 1)[1]
-    return re.sub(r"\s+", " ", unlinked).strip()
+    return name_key(name)
 
 
 def tidy_author(name: str) -> str:
@@ -338,7 +323,10 @@ def create_book_note(
             syntax. Nothing is written.
     """
     refuse_template_syntax(book)
-    filename = sanitize_filename(f"{book.title} - {', '.join(book.authors[:1])}.md")
+    # Never from link syntax: an author handed over as `[[Name]]` names the
+    # file `Name` (#245).
+    first = [plain_name(author) for author in book.authors[:1]]
+    filename = sanitize_filename(f"{book.title} - {', '.join(first)}.md")
     file_path = vault_path / filename
 
     if overrides and "status" in overrides:
@@ -380,7 +368,7 @@ def create_book_note(
     body = render_body(
         written.title or book.title, "", book.description, written.authors
     )
-    create_note(file_path, render_book_note(frontmatter, "\n" + body))
+    create_note(file_path, render_book_note(frontmatter, "\n" + body, on_disk=None))
     return file_path
 
 
@@ -921,7 +909,12 @@ def edit_note(
         data.update(changes or {})
         if new_body is not None:
             body = new_body
-        _write_through(handle, file_path, render_book_note(data, body), raw)
+        _write_through(
+            handle,
+            file_path,
+            render_book_note(data, body, on_disk=frontmatter_yaml),
+            raw,
+        )
     return data, body
 
 
@@ -1267,12 +1260,8 @@ def ensure_frontmatter_fields(
     updated = False
 
     # Migrate legacy field names to canonical ones.
-    for old_name, new_name in FIELD_MIGRATIONS.items():
-        if old_name in data:
-            if data.get(new_name) is None:
-                data[new_name] = data[old_name]
-            del data[old_name]
-            updated = True
+    if migrate_legacy_fields(data):
+        updated = True
 
     for key, default in DEFAULT_FRONTMATTER.items():
         if key not in data:
@@ -1325,7 +1314,7 @@ def ensure_frontmatter_fields(
     if updated and not dry_run:
         # The body goes back exactly as it was read - it carries its own leading
         # newlines, and stripping them was what cost an indented block its indent.
-        new_content = render_book_note(data, rest_of_content)
+        new_content = render_book_note(data, rest_of_content, on_disk=frontmatter_yaml)
         # Rewritten, never created: a note removed since it was read above - moved
         # in Obsidian while `cleanup` works through the Shelf - came back under
         # its old name through `write_note` (#128). Carrying the fingerprint of
@@ -1521,7 +1510,7 @@ def update_frontmatter_from_book(file_path: Path, book: BookCandidate) -> bool:
     if updated:
         # As in ensure_frontmatter_fields: the body carries its own leading
         # newlines, and stripping them cost an indented block its indent (#99).
-        new_content = render_book_note(data, rest_of_content)
+        new_content = render_book_note(data, rest_of_content, on_disk=frontmatter_yaml)
         # Rewritten, never created, and refused if the note was edited since it
         # was read, as in ensure_frontmatter_fields (#128, #132).
         rewrite_note(file_path, new_content, fingerprint)

@@ -539,7 +539,9 @@ class TestWriteMergedBook:
         }
         merged_body = "## Notes\n\nMy notes here"
 
-        write_merged_book(path, merged_fm, merged_body)
+        write_merged_book(
+            path, merged_fm, merged_body, secondary_path=tmp_path / "gone.md"
+        )
 
         content = path.read_text()
         assert "title: Book" in content
@@ -558,7 +560,12 @@ class TestWriteMergedBook:
         # deletes the secondary only after this succeeds, so a recreated primary
         # would have been the only copy left of either note (#128).
         with pytest.raises(FileNotFoundError):
-            write_merged_book(path, {"title": "Book"}, "## Notes\n\nMine.\n")
+            write_merged_book(
+                path,
+                {"title": "Book"},
+                "## Notes\n\nMine.\n",
+                secondary_path=tmp_path / "gone.md",
+            )
         assert not path.exists()
 
 
@@ -636,7 +643,7 @@ class TestMergeEdgeCases:
         assert fm1["pages"] == 300  # From A
         assert fm1["rating"] == 5  # From B
 
-        write_merged_book(path1, fm1, body1)
+        write_merged_book(path1, fm1, body1, secondary_path=path2)
 
         # Merge C into updated A
         fm2, body2, conflicts2 = merge_two_books(path1, path3)
@@ -914,7 +921,7 @@ def test_the_written_survivor_holds_the_superseded_id(tmp_path):
     )
 
     # When it is written to disk
-    write_merged_book(primary, merged_fm, merged_body)
+    write_merged_book(primary, merged_fm, merged_body, secondary_path=secondary)
 
     # Then the file itself carries the forwarding address
     note = BookNote.read(primary)
@@ -1144,11 +1151,50 @@ def test_a_wikilinked_author_matches_the_plain_spelling(tmp_path):
     )
 
     # When they are merged
-    merged_fm, _, _ = merge_two_books(primary, secondary, allow_conflicts=True)
+    merged_fm, body, _ = merge_two_books(primary, secondary, allow_conflicts=True)
+    write_merged_book(primary, merged_fm, body, secondary_path=secondary)
 
-    # Then they are one person, and the keeper's link survives: in Obsidian a
-    # wikilink is the edge to that author's note (ADR 0018)
-    assert merged_fm["authors"] == ["[[Leo Tolstoy]]"]
+    # Then they are one person - Libris holds the plain name - and the link
+    # survives on disk: in Obsidian a wikilink is the edge to that author's
+    # note (ADR 0018, #245)
+    assert merged_fm["authors"] == ["Leo Tolstoy"]
+    assert '  - "[[Leo Tolstoy]]"\n' in primary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("linked", ["primary", "secondary"])
+def test_a_link_on_either_note_survives_the_merge(tmp_path, linked):
+    # Given two notes for one book, and an author linked on just one of them
+    link, plain = ['"[[Frank Herbert (Person)|Frank Herbert]]"'], ["Frank Herbert"]
+    primary = _write_book(
+        tmp_path, "A.md", title="Dune", authors=link if linked == "primary" else plain
+    )
+    secondary = _write_book(
+        tmp_path, "B.md", title="Dune", authors=link if linked == "secondary" else plain
+    )
+
+    # When they are merged and written
+    merged_fm, body, _ = merge_two_books(primary, secondary, allow_conflicts=True)
+    write_merged_book(primary, merged_fm, body, secondary_path=secondary)
+
+    # Then the link is on the merged note, whichever note held it (#245)
+    written = primary.read_text(encoding="utf-8")
+    assert '  - "[[Frank Herbert (Person)|Frank Herbert]]"\n' in written
+
+
+def test_a_link_survives_the_merge_tidying_its_name(tmp_path):
+    # Given a linked author whose name carries a run of spaces, which the
+    # merge tidies to "Frank Herbert"
+    link = ['"[[Frank   Herbert]]"']
+    primary = _write_book(tmp_path, "A.md", title="Dune", authors=link)
+    secondary = _write_book(tmp_path, "B.md", title="Dune", authors=["Frank Herbert"])
+
+    # When they are merged and written
+    merged_fm, body, _ = merge_two_books(primary, secondary, allow_conflicts=True)
+    write_merged_book(primary, merged_fm, body, secondary_path=secondary)
+
+    # Then the tidied name still finds its link: two spellings of one name are
+    # one name (#257 review)
+    assert '  - "[[Frank   Herbert]]"\n' in primary.read_text(encoding="utf-8")
 
 
 def test_whitespace_is_collapsed_on_write(tmp_path):
@@ -1201,5 +1247,7 @@ def test_a_primary_edited_since_the_merge_read_it_is_not_overwritten(tmp_path):
     # secondary only after this succeeds, so the edit is not traded for a
     # deletion either (#132).
     with pytest.raises(NoteChanged):
-        write_merged_book(primary, merged_fm, merged_body, fingerprint)
+        write_merged_book(
+            primary, merged_fm, merged_body, fingerprint, secondary_path=secondary
+        )
     assert "Typed in Obsidian." in primary.read_text(encoding="utf-8")

@@ -43,6 +43,8 @@ from libris.note_format import (
 _SHELF_NOTE = (
     "---\n"
     "aliases:\n"
+    "  - \"Boys' Club: A Very Long Title That PyYAML Would Otherwise Fold Onto A "
+    'Second Line At Eighty Columns"\n'
     "  - Boys' Club\n"
     "authors:\n"
     "  - Frank Herbert\n"
@@ -86,7 +88,9 @@ def test_a_shelf_note_read_and_rendered_back_is_unchanged():
     frontmatter_yaml, body = split_frontmatter(_SHELF_NOTE)
 
     # When its fields are loaded and the note is rendered back from them
-    written = render_book_note(load_book_frontmatter(frontmatter_yaml), body)
+    written = render_book_note(
+        load_book_frontmatter(frontmatter_yaml), body, on_disk=frontmatter_yaml
+    )
 
     # Then not a byte moves, in the frontmatter or the body
     assert written == _SHELF_NOTE
@@ -245,14 +249,41 @@ def _osk_linted() -> tuple[str, str, str]:
     return raw, frontmatter, body
 
 
-def test_a_note_osks_linter_saved_reads_and_writes_back_byte_for_byte():
-    # Given a note as OSK's linter left it
+# The fixture was captured before #245, so it holds no `aliases`. Every write
+# since adds the title there, and the migration writes every note, so this is
+# the fixture as a migrated note holds it: one block more, nothing else.
+_TITLE_ALIAS = "aliases:\n  - Libris's Linter Probe\n"
+
+
+def _with_title_alias(note: str) -> str:
+    assert "aliases:" not in note
+    return note.replace("---\nauthors:", "---\n" + _TITLE_ALIAS + "authors:", 1)
+
+
+def test_a_note_osks_linter_saved_changes_only_by_its_title_alias():
+    # Given a note as OSK's linter left it, before #245
     raw, frontmatter, body = _osk_linted()
 
     # When Libris reads it and writes it back
-    written = render_book_note(load_book_frontmatter(frontmatter), body)
+    written = render_book_note(
+        load_book_frontmatter(frontmatter), body, on_disk=frontmatter
+    )
 
-    # Then it is the note the linter saved
+    # Then the only change is its title among the aliases
+    assert written == _with_title_alias(raw)
+
+
+def test_a_note_osks_linter_saved_reads_and_writes_back_byte_for_byte():
+    # Given the linted note as a migrated note holds it
+    raw = _with_title_alias(_osk_linted()[0])
+    _, frontmatter, body = raw.split("---\n", 2)
+
+    # When Libris reads it and writes it back
+    written = render_book_note(
+        load_book_frontmatter(frontmatter), body, on_disk=frontmatter
+    )
+
+    # Then it is the same note, byte for byte
     assert written == raw
 
 
@@ -268,10 +299,10 @@ def test_libris_sorts_a_note_into_the_order_osks_linter_did():
     assert shuffled["categories"] != fields["categories"]
 
     # When Libris writes them
-    written = render_book_note(shuffled, body)
+    written = render_book_note(shuffled, body, on_disk=frontmatter)
 
     # Then it puts them back in the linter's order, byte for byte
-    assert written == raw
+    assert written == _with_title_alias(raw)
 
 
 # Each list in the order OSK's linter put it in: its comparator, run in Node,
@@ -353,7 +384,7 @@ def test_keys_sort_the_way_osks_linter_sorted_them():
 def test_a_note_with_no_body_gets_no_blank_line():
     # Given a note that is frontmatter and nothing else
     # When it is written
-    written = render_book_note({"title": "Dune"}, "")
+    written = render_book_note({"title": "Dune"}, "", on_disk=None)
 
     # Then it ends at the fence. OSK's add-blank-line-after-yaml leaves a note
     # alone when the frontmatter is all there is (its source returns early when
@@ -362,9 +393,41 @@ def test_a_note_with_no_body_gets_no_blank_line():
     assert written.endswith("title: Dune\n---\n")
 
 
+@pytest.mark.parametrize(
+    ("value", "name"),
+    [
+        ("[[Frank Herbert (Person)|Frank Herbert]]", "Frank Herbert"),
+        ("[[Firefly]]", "Firefly"),
+        (" [[Firefly]] ", "Firefly"),
+        ("[[Firefly| Firefly ]]", "Firefly"),
+        ("Frank Herbert", "Frank Herbert"),
+        # Not one link and nothing else: no one name is meant, so left alone
+        ("[[A]] and [[B]]", "[[A]] and [[B]]"),
+        ("See [[Firefly]]", "See [[Firefly]]"),
+    ],
+)
+def test_a_link_reduces_to_the_name_obsidian_shows(value, name):
+    from libris.note_format import plain_name
+
+    assert plain_name(value) == name
+
+
+def test_a_name_spaced_differently_from_its_link_keeps_the_link():
+    from libris.note_format import render_book_frontmatter
+
+    # Given a link on disk, and the same name with a run of spaces in it
+    on_disk = 'authors:\n  - "[[Frank Herbert]]"\n'
+
+    # When the note is written
+    written = render_book_frontmatter({"authors": ["Frank   Herbert"]}, on_disk=on_disk)
+
+    # Then the two spellings are one name, and its link is kept (#257 review)
+    assert '  - "[[Frank Herbert]]"\n' in written
+
+
 def test_a_blank_line_follows_the_closing_fence():
     # When a note whose body starts straight after the fence is rendered
-    written = render_book_note({"title": "Dune"}, "# Dune\n")
+    written = render_book_note({"title": "Dune"}, "# Dune\n", on_disk=None)
 
     # Then a blank line is put between them, as OSK's linter would
     assert written.endswith("---\n\n# Dune\n")
@@ -375,7 +438,7 @@ def test_the_body_is_rendered_exactly_as_given():
     body = "\n\n    indented\n"
 
     # When a note is rendered with it
-    written = render_book_note({"title": "Dune"}, body)
+    written = render_book_note({"title": "Dune"}, body, on_disk=None)
 
     # Then the body follows the closing fence untouched (#99)
     assert written.endswith("title: Dune\n---\n" + body)

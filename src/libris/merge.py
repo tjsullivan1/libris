@@ -352,6 +352,8 @@ def write_merged_book(
     merged_frontmatter: Dict[str, Any],
     merged_body: str,
     expected_sha256: Optional[str] = None,
+    *,
+    secondary_path: Path,
 ) -> None:
     """Write merged frontmatter and body to the primary file.
 
@@ -364,6 +366,10 @@ def write_merged_book(
             merge asks about conflicts and waits for confirmation between the
             read and the write, and an edit landing in that gap was overwritten
             with the merge worked out before it (#132).
+        secondary_path: The note being merged away. Its links, and the
+            primary's, are kept on the merged note (#245). Read here, because
+            the merged fields hold plain names, not the links behind them. A
+            secondary that cannot be read gives no links.
 
     Raises:
         FileNotFoundError: If the primary is gone. It is never recreated: callers
@@ -373,8 +379,28 @@ def write_merged_book(
         NoteChanged: If `expected_sha256` is given and the primary no longer
             matches it. Nothing is written, and callers delete no secondary.
     """
-    content = render_book_note(merged_frontmatter, merged_body.lstrip())
+    on_disk = [_frontmatter_text(primary_path.read_text(encoding="utf-8"))]
+    try:
+        on_disk.append(_frontmatter_text(secondary_path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError):
+        pass
+    content = render_book_note(
+        merged_frontmatter, merged_body.lstrip(), on_disk=on_disk
+    )
     rewrite_note(primary_path, content, expected_sha256)
+
+
+def _frontmatter_text(content: str) -> str:
+    """A note's frontmatter text, or nothing when it has none.
+
+    Args:
+        content: The note's full text.
+
+    Returns:
+        The YAML between its fences, or an empty string.
+    """
+    split = split_frontmatter(content)
+    return "" if split is None else split[0]
 
 
 def delete_secondary_file(

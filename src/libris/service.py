@@ -49,6 +49,7 @@ from .note_format import (
     description_callout_lines,
     is_isbn10,
     load_book_frontmatter,
+    name_key,
     normalize_field_value,
     read_isbn,
     title_heading,
@@ -347,7 +348,8 @@ def find_existing(
             return found
 
     wanted_title = normalize_for_match(title) if title else None
-    wanted_author = normalize_for_match(authors[0]) if authors else None
+    # A name handed over as a link is the name it stands for (#257 review).
+    wanted_author = normalize_for_match(name_key(authors[0])) if authors else None
     if wanted_title and wanted_author:
         return _first(store.with_title_and_author(wanted_title, wanted_author))
     return None
@@ -397,7 +399,7 @@ def find_similar(
 
     # An author that normalizes to nothing ("-", a stray space) is no author,
     # not one that no note on the Shelf happens to share.
-    wanted_author = normalize_for_match(authors[0]) if authors else ""
+    wanted_author = normalize_for_match(name_key(authors[0])) if authors else ""
     if not wanted_author or wanted_author == normalize_for_match(UNKNOWN_AUTHOR):
         return NearMatches(NearMatchCheck.NO_AUTHOR)
 
@@ -2938,7 +2940,13 @@ def apply_decisions(
             continue
 
         try:
-            write_merged_book(primary, merged_fm, merged_body, primary_fingerprint)
+            write_merged_book(
+                primary,
+                merged_fm,
+                merged_body,
+                primary_fingerprint,
+                secondary_path=secondary,
+            )
         except NoteChanged:
             # The primary was edited after the merge read it. The merged text
             # describes a note that no longer says that, so nothing is written

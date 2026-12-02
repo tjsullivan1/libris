@@ -15,7 +15,9 @@ from libris.api import UNKNOWN_AUTHOR, UNKNOWN_TITLE, BookCandidate
 from libris.markdown import (
     BookNote,
     FrontmatterUnreadable,
+    compute_canonical_filename,
     create_book_note,
+    set_frontmatter_fields,
 )
 from libris.note_format import InvalidFieldValue
 from libris.service import (
@@ -501,10 +503,10 @@ def test_a_primary_removed_before_its_merge_is_written_keeps_the_secondary(
     removed = []
     real = service.write_merged_book
 
-    def _removed_first(primary_path, merged_frontmatter, merged_body, *args):
+    def _removed_first(primary_path, merged_frontmatter, merged_body, *args, **kwargs):
         removed.append(primary_path)
         primary_path.unlink()
-        return real(primary_path, merged_frontmatter, merged_body, *args)
+        return real(primary_path, merged_frontmatter, merged_body, *args, **kwargs)
 
     monkeypatch.setattr(service, "write_merged_book", _removed_first)
 
@@ -550,11 +552,11 @@ def test_a_later_decision_naming_a_drifted_note_drifts_too(tmp_path, monkeypatch
     real = service.write_merged_book
     calls = []
 
-    def _removed_once(primary_path, merged_frontmatter, merged_body, *args):
+    def _removed_once(primary_path, merged_frontmatter, merged_body, *args, **kwargs):
         if not calls:
             primary_path.unlink()
         calls.append(primary_path)
-        return real(primary_path, merged_frontmatter, merged_body, *args)
+        return real(primary_path, merged_frontmatter, merged_body, *args, **kwargs)
 
     monkeypatch.setattr(service, "write_merged_book", _removed_once)
 
@@ -1718,6 +1720,273 @@ def test_a_rating_of_zero_is_refused_not_taken_as_no_value(tmp_path, update):
     with pytest.raises(InvalidFieldValue, match="rating"):
         update(note, {"rating": 0})
     assert _read_back(tmp_path, note.libris_id).frontmatter["rating"] is None
+
+
+# Links a person makes in Obsidian, and how they survive Libris (ADR 0038, #245).
+# Each linkable field: the link as OSK's pickers write it, the name it stands
+# for, and the value the field holds when it is set to a different name.
+_LINKED = {
+    "authors": (
+        ['"[[Frank Herbert (Person)|Frank Herbert]]"'],
+        ["Frank Herbert"],
+        ["Brian Herbert"],
+    ),
+    "franchise": ('"[[Firefly]]"', "Firefly", "Serenity"),
+    "referred_by": ('"[[Reddit]]"', "Reddit", "A friend"),
+}
+
+
+def _yaml_value(value):
+    if isinstance(value, list):
+        return "".join(f"\n  - {item}" for item in value)
+    return f" {value}"
+
+
+def _shelve_linked(vault_path, field):
+    """A Book Note whose `field` holds a link, as a person made it in Obsidian."""
+    note = _shelve(vault_path, "Dune", ["Frank Herbert"])
+    link, _, _ = _LINKED[field]
+    text = note.path.read_text(encoding="utf-8")
+    # A new note names its author and leaves the other two empty.
+    was = "authors:\n  - Frank Herbert\n" if field == "authors" else f"{field}:\n"
+    assert text.count(was) == 1
+    text = text.replace(was, f"{field}:{_yaml_value(link)}\n")
+    note.path.write_text(text, encoding="utf-8")
+    return BookNote.read(note.path)
+
+
+@pytest.mark.parametrize("field", _LINKED)
+def test_a_linked_name_reads_as_the_name_it_stands_for(tmp_path, field):
+    # Given a note whose field a person linked in Obsidian
+    note = _shelve_linked(tmp_path, field)
+
+    # Then Libris sees the plain name, as Obsidian shows it
+    assert note.frontmatter[field] == _LINKED[field][1]
+
+
+def test_a_linked_author_matches_the_plain_spelling(tmp_path, open_store):
+    # Given a note whose author is linked
+    note = _shelve_linked(tmp_path, "authors")
+
+    # When the Library is asked for the book by its plain author
+    found = find_existing(open_store(tmp_path), title="Dune", authors=["Frank Herbert"])
+
+    # Then it is that note
+    assert found is not None and found.libris_id == note.libris_id
+
+
+@pytest.mark.parametrize("field", _LINKED)
+def test_a_link_survives_an_update_to_another_field(tmp_path, update, field):
+    # Given a note whose field a person linked
+    note = _shelve_linked(tmp_path, field)
+
+    # When something else about the book is changed
+    update(note, {"status": "Reading"})
+
+    # Then the link is still on disk
+    link = _LINKED[field][0]
+    assert f"{field}:{_yaml_value(link)}\n" in _read_back(
+        tmp_path, note.libris_id
+    ).path.read_text(encoding="utf-8")
+
+
+def _cleanup(path):
+    from libris.markdown import ensure_frontmatter_fields
+
+    # A lowercase title is one cleanup standardises, so it writes.
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("title: Dune\n", "title: dune\n"), encoding="utf-8")
+    assert ensure_frontmatter_fields(path)[0]
+
+
+def _enrich(path):
+    from libris.markdown import update_frontmatter_from_book
+
+    assert update_frontmatter_from_book(path, _candidate(isbn="9780441013593"))
+
+
+def _auto_enrich(path):
+    from libris.cli import _append_auto_enrich_note
+
+    _append_auto_enrich_note(path, "Dune", "dune")
+
+
+@pytest.mark.parametrize("field", _LINKED)
+@pytest.mark.parametrize("write", [_cleanup, _enrich, _auto_enrich])
+def test_every_writer_keeps_the_links_it_did_not_change(tmp_path, write, field):
+    # Given a note whose field a person linked
+    note = _shelve_linked(tmp_path, field)
+    if write is _enrich:  # enrichment fills only what is empty
+        text = note.path.read_text(encoding="utf-8")
+        note.path.write_text(
+            text.replace('isbn: "9780441013593"\n', "isbn:\n"), encoding="utf-8"
+        )
+
+    # When a writer that is not about that field rewrites the note
+    write(note.path)
+
+    # Then the link is still there
+    link = _LINKED[field][0]
+    text = note.path.read_text(encoding="utf-8")
+    assert f"{field}:{_yaml_value(link)}\n" in text
+
+
+def _cleaned_frontmatter(tmp_path, frontmatter):
+    """Run cleanup over a hand-typed note, and hand back its frontmatter."""
+    from libris.markdown import ensure_frontmatter_fields
+
+    path = tmp_path / "Dune.md"
+    path.write_text(f"---\ntitle: Dune\n{frontmatter}---\n\n# Dune\n", encoding="utf-8")
+    ensure_frontmatter_fields(path)
+    return path.read_text(encoding="utf-8").split("---")[1]
+
+
+@pytest.mark.parametrize(
+    ("legacy", "kept"),
+    [
+        ('Author: "[[Frank Herbert]]"\n', 'authors:\n  - "[[Frank Herbert]]"\n'),
+        (
+            'author: "[[Frank Herbert (Person)|Frank Herbert]]"\n',
+            'authors:\n  - "[[Frank Herbert (Person)|Frank Herbert]]"\n',
+        ),
+        ('Referred From: "[[Reddit]]"\n', 'referred_by: "[[Reddit]]"\n'),
+    ],
+)
+def test_cleanup_keeps_a_link_under_a_legacy_name(tmp_path, legacy, kept):
+    # Given a note whose link sits under a name cleanup migrates
+    # When cleanup moves it to the canonical name
+    frontmatter = _cleaned_frontmatter(tmp_path, legacy)
+
+    # Then the link moves with it (#257 review)
+    assert kept in frontmatter
+
+
+def test_a_legacy_link_cleanup_discards_is_not_borrowed(tmp_path):
+    # Given a canonical author, and a legacy one linking the same name
+    frontmatter = _cleaned_frontmatter(
+        tmp_path,
+        "authors:\n  - Frank Herbert\n"
+        'Author: "[[Frank Herbert (Person)|Frank Herbert]]"\n',
+    )
+
+    # Then the canonical value wins, as cleanup decides, and stays plain
+    assert "authors:\n  - Frank Herbert\n" in frontmatter
+    assert "[[" not in frontmatter
+
+
+def test_the_first_legacy_name_wins_and_keeps_its_link(tmp_path):
+    # Given both legacy author names, linking different people
+    frontmatter = _cleaned_frontmatter(
+        tmp_path, 'Author: "[[Frank Herbert]]"\nauthor: "[[Brian Herbert]]"\n'
+    )
+
+    # Then `Author` wins, as cleanup decides, with its link
+    assert 'authors:\n  - "[[Frank Herbert]]"\n' in frontmatter
+    assert "Brian" not in frontmatter
+
+
+@pytest.mark.parametrize(
+    "author", ["[[Frank Herbert]]", "[[Frank Herbert (Person)|Frank Herbert]]"]
+)
+def test_a_lookup_given_a_link_matches_the_plain_name(tmp_path, open_store, author):
+    # Given a note naming its author plainly
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
+
+    # When the Library is asked for the book with the author as a link
+    found = find_existing(open_store(tmp_path), title="Dune", authors=[author])
+
+    # Then the link is read as the name it stands for, so add's duplicate check
+    # holds (#257 review)
+    assert found is not None and found.libris_id == note.libris_id
+
+
+@pytest.mark.parametrize(
+    "author", ["[[Frank Herbert]]", "[[Frank Herbert (Person)|Frank Herbert]]"]
+)
+def test_a_near_match_given_a_link_matches_the_plain_name(tmp_path, open_store, author):
+    # Given a note naming its author plainly
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
+
+    # When the Library is asked for near matches with the author as a link
+    near = find_similar(open_store(tmp_path), title="Dune", authors=[author])
+
+    # Then the note is among them
+    assert [n.libris_id for n in near.notes] == [note.libris_id]
+
+
+def test_setting_aliases_outright_adds_to_them(tmp_path):
+    # Given a note retitled once, so its old title is an alias
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
+    set_frontmatter_fields(note.path, {"title": "Dune Messiah"})
+
+    # When its aliases are set to something else entirely
+    set_frontmatter_fields(note.path, {"aliases": ["Custom"]})
+
+    # Then nothing already among them is lost: a link to "Dune" still resolves
+    # (#257 review)
+    # (written in the order OSK's linter sorts them)
+    assert BookNote.read(note.path).frontmatter["aliases"] == [
+        "Custom",
+        "Dune",
+        "Dune Messiah",
+    ]
+
+
+# Surfaces may not set a name or a title; enrichment, merge and cleanup do,
+# and every one of them writes through `set_frontmatter_fields` or its kin. So
+# the rules below are checked at that door.
+@pytest.mark.parametrize("field", _LINKED)
+def test_a_changed_name_is_written_plain(tmp_path, field):
+    # Given a note whose field a person linked
+    note = _shelve_linked(tmp_path, field)
+
+    # When the field is set to a different name
+    _, _, other = _LINKED[field]
+    set_frontmatter_fields(note.path, {field: other})
+
+    # Then the new name is written plain: no link stands for it
+    text = note.path.read_text(encoding="utf-8")
+    assert f"{field}:{_yaml_value(other)}\n" in text
+    assert "[[" not in text.split("---")[1]
+
+
+def test_a_filename_is_never_built_from_link_syntax(tmp_path):
+    # Given a note whose author is linked, and one handed a linked author
+    linked = _shelve_linked(tmp_path, "authors")
+    added = create_book_note(
+        _candidate(title="Emma", authors=["[[Jane Austen]]"]), tmp_path
+    )
+
+    # Then both are named for the plain names: the new file, and the name the
+    # linked note would be renamed to
+    assert added.name == "Emma - Jane Austen.md"
+    assert compute_canonical_filename(linked.path) == "Dune - Frank Herbert.md"
+
+
+def test_link_syntax_handed_to_libris_is_written_plain(tmp_path):
+    # Given names handed to Libris as links, not made in Obsidian
+    path = create_book_note(
+        _candidate(title="Emma", authors=["[[Jane Austen]]"]),
+        tmp_path,
+        overrides={"referred_by": "[[Reddit]]"},
+    )
+
+    # Then they are written as names: the only links on disk are ones a person
+    # made there (#245)
+    assert "[[" not in path.read_text(encoding="utf-8").split("---")[1]
+
+
+def test_a_changed_title_joins_the_aliases_and_the_old_one_stays(tmp_path):
+    # Given a note as Libris writes it, its title among its aliases
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
+    assert note.frontmatter["aliases"] == ["Dune"]
+
+    # When its title is changed
+    set_frontmatter_fields(note.path, {"title": "Dune Messiah"})
+
+    # Then the new title joins the aliases and the old one stays, so a link to
+    # either still finds the note
+    assert BookNote.read(note.path).frontmatter["aliases"] == ["Dune", "Dune Messiah"]
 
 
 def test_a_rating_of_zero_already_on_a_note_is_carried_through_other_writes(
