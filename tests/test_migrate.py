@@ -527,6 +527,42 @@ def test_a_heading_the_reader_wrote_under_notes_is_kept(exocortex, osk):
     )
 
 
+def test_a_notes_heading_after_the_leaked_wrapper_is_kept(exocortex, osk):
+    # Given a note the linter corrupted, whose writing has a Notes heading of its own
+    (exocortex / "Leaked.md").write_text(
+        "---\ntitle: Leaked\n---\n\n# Notes\n\nFirst.\n\n## Notes\n\nSecond.\n",
+        encoding="utf-8",
+    )
+
+    # When the migration is applied
+    result = _migrate(exocortex, osk, "--apply")
+
+    # Then the reader's heading is under Key ideas with the rest (#258 review)
+    assert result.exit_code == 0, result.output
+    text = (osk / "Leaked.md").read_text(encoding="utf-8")
+    assert "## Key ideas\nFirst.\n\n## Notes\n\nSecond.\n" in text
+
+
+def test_a_book_titled_notes_converts_back_to_itself(exocortex, osk):
+    # Given a book called Notes, migrated once
+    (exocortex / "Notes.md").write_text(
+        "---\ntitle: Notes\n---\n\n# Notes\n\n## Notes\n\nMine.\n", encoding="utf-8"
+    )
+    _migrate(exocortex, osk, "--apply")
+    again = osk.parent / "Again"
+    again.mkdir()
+
+    # When the converted note is migrated in turn
+    result = _migrate(osk, again, "--apply")
+
+    # Then its title heading is not taken for the old wrapper: it comes back as
+    # it went in (#258 review)
+    assert result.exit_code == 0, result.output
+    converted = (osk / "Notes.md").read_text(encoding="utf-8")
+    assert "## Key ideas\nMine.\n" in converted
+    assert (again / "Notes.md").read_text(encoding="utf-8") == converted
+
+
 def test_a_priority_that_is_not_one_value_is_refused_not_fatal(exocortex, osk):
     # Given a note whose priority is a list
     (exocortex / "Odd.md").write_text(

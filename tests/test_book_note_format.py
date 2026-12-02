@@ -453,12 +453,41 @@ def test_a_legacy_body_gives_up_only_its_notes_wrapper():
         ("# Dune\n\n## Key ideas\nMine.\n", False),
         ("# Dune\n\n```\n## Notes\n```\n\n## Key ideas\n", False),
         ("Just prose.\n", False),
+        # A book titled Notes opens with its title, not the old wrapper
+        ("# Notes\n\n## Key ideas\nMine.\n", False),
+        ("# Notes\n\n## Notes\n\nMine.\n", True),
     ],
 )
 def test_the_layout_is_told_by_the_wrapper_that_comes_first(body, legacy):
     from libris.note_format import has_legacy_layout
 
-    assert has_legacy_layout(body) is legacy
+    # The titles are the note's own, as the migration passes them
+    titles = ("Notes",) if body.startswith("# Notes\n\n## ") else ("Dune",)
+    assert has_legacy_layout(body, titles) is legacy
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_a_notes_heading_after_the_leaked_wrapper_is_the_readers(legacy):
+    # Given the old wrapper the linter made an H1, and a Notes heading of theirs
+    body = "# Notes\n\nFirst.\n\n## Notes\n\nSecond.\n"
+
+    # When it is split, read as either layout
+    prose, _ = split_body(body, ("Dune",), legacy=legacy)
+
+    # Then only the wrapper goes: one Notes heading was the layout's, not two
+    # (#258 review)
+    assert prose == "First.\n\n## Notes\n\nSecond."
+
+
+def test_a_book_titled_notes_keeps_its_wrapper_apart_from_its_title():
+    # Given an old note for a book called Notes: its title, then the wrapper
+    body = "# Notes\n\n## Notes\n\nMine.\n"
+
+    # When it is split as the old layout
+    prose, _ = split_body(body, ("Notes",), legacy=True)
+
+    # Then the title and the wrapper both go, and the writing stays
+    assert prose == "Mine."
 
 
 def test_a_blank_line_follows_the_closing_fence():

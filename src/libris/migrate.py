@@ -395,7 +395,7 @@ def _convert(shelf_file: Any, target: Path) -> OskConversion:
     # Read in the layout the body is in: an Exocortex note's, or OSK's for a
     # note converted already, so converting it again gives it back unchanged.
     prose, description = split_body(
-        shelf_file.body, (title,), legacy=has_legacy_layout(shelf_file.body)
+        shelf_file.body, (title,), legacy=has_legacy_layout(shelf_file.body, (title,))
     )
     conversion.moved_writing = bool(prose)
     authors = [a for a in data.get("authors") or [] if isinstance(a, str)]
@@ -494,7 +494,7 @@ def _as_list(value: object) -> list[Any]:
 # The lines of an Exocortex body that are its layout rather than its content:
 # the wrapper over the reader's section, and the heading a description sat
 # under before it was a callout. Everything else must reach the new body.
-_LAYOUT_LINE = re.compile(r"\A#{1,6}[ \t]*(?:Notes|Description)[ \t]*\Z")
+_LAYOUT_LINE = re.compile(r"\A#{1,6}[ \t]*(Notes|Description)[ \t]*\Z")
 
 
 def _lost_lines(source_body: str, converted_body: str) -> list[str]:
@@ -514,17 +514,24 @@ def _lost_lines(source_body: str, converted_body: str) -> list[str]:
         Each line lost, in the order the source holds them.
     """
     held = Counter(line.rstrip() for line in converted_body.splitlines())
+    # One wrapper and one description heading: a second missing Notes heading
+    # is the reader's, and lost (#258 review).
+    layout_allowance = Counter({"Notes": 1, "Description": 1})
     lost = []
     for line in source_body.splitlines():
         line = line.rstrip()
-        if not line.strip() or _LAYOUT_LINE.match(line.strip()):
+        if not line.strip():
             continue
         for form in (line, f"> {line}", f">{line}"):
             if held[form]:
                 held[form] -= 1
                 break
         else:
-            lost.append(line)
+            layout = _LAYOUT_LINE.match(line.strip())
+            if layout and layout_allowance[layout.group(1)]:
+                layout_allowance[layout.group(1)] -= 1
+            else:
+                lost.append(line)
     return lost
 
 
