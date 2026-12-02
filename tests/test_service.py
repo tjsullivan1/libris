@@ -1720,6 +1720,26 @@ def test_a_rating_of_zero_is_refused_not_taken_as_no_value(tmp_path, update):
     assert _read_back(tmp_path, note.libris_id).frontmatter["rating"] is None
 
 
+def test_a_rating_of_zero_already_on_a_note_is_carried_through_other_writes(
+    tmp_path, update
+):
+    # Given a note written before ADR 0038, rated zero - as 266 Exocortex notes
+    # are until `migrate osk` decides what zero meant (#247)
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
+    path = next(tmp_path.glob("*.md"))
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("rating:\n", "rating: 0\n"), encoding="utf-8")
+
+    # When something else about the book is changed
+    update(note, {"status": "Reading"})
+
+    # Then the change is made, and the zero is left as it was: neither refused,
+    # which would block every write to the note, nor dropped in passing
+    written = path.read_text(encoding="utf-8")
+    assert "status: Reading\n" in written
+    assert "rating: 0\n" in written
+
+
 def test_listing_by_filter_does_not_tokenize_every_note(tmp_path, monkeypatch):
     # Given a Shelf and a count of how often a note's words are split
     for title in ("Dune", "Piranesi", "Mercy"):

@@ -269,6 +269,15 @@ _LINTER_ORDERS = {
     "Greek after Latin": ["a", "z", "α", "Ω"],
     "symbols before currency": ["★", "📚", "$e", "e$"],
     "wikilinks by their text": ["[[alpha]]", "[[Beta]]", "[[Zeta]]"],
+    # Below the letters themselves (#256 review): ICU ranks accents in its own
+    # order, not by code point, where grave (U+0300) precedes acute (U+0301).
+    "accents in ICU's order": ["e", "é", "è", "ê"],
+    "ß just after ss, whatever the case": ["ss", "sS", "Ss", "SS", "ß"],
+    "a decomposed accent is an accent": ["ea", "éz"],
+    "a variant ranks among the accents": ["o", "ô", "ø", "ô̧"],
+    "quote variants in ICU's order": ["'a", "‘a", "’a"],
+    "a quote variant counts before a later accent": ["‘á", "’a"],
+    "an expansion keeps its accents": ["dz", "ǳ", "dž", "ǆ"],
 }
 
 

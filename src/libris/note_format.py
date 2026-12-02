@@ -12,6 +12,7 @@ See ADR 0005, ADR 0009, ADR 0011 and ADR 0012.
 import re
 import unicodedata
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from typing import Any
 
@@ -225,51 +226,108 @@ _ICU_UNLISTED_SYMBOL = (
     - 1
 )
 
-_Weights = tuple[tuple[int, ...], tuple[int, ...], int]
+# ICU's secondary weights, on one scale: an unaccented character's own weight
+# is the lowest (0, or 1 for half of an expansion such as ß's "ss"), and every
+# accent and variant sits above it, where ICU ranks it: é before è, whatever
+# their code points, and ø as o with a stroke among them.
+_ICU_ACCENT_FLOOR = 10_000
+_ICU_MARK_WEIGHT: dict[str, int] = {
+    mark: _ICU_ACCENT_FLOOR + 100 * (2 * index + 2)
+    for index, mark in enumerate(icu_order.MARKS)
+}
+_ICU_UNLISTED_MARK = _ICU_ACCENT_FLOOR + 100 * (2 * len(icu_order.MARKS) + 2)
 
 
-def _icu_weights(char: str) -> list[_Weights]:
-    """One character's weights at ICU's three levels.
+@dataclass
+class _Element:
+    """One collation element: what ICU weighs a character as, at each level."""
+
+    primary: tuple[int, ...]
+    secondary: list[int]
+    tertiary: tuple[int, int, int]
+
+
+def _icu_elements(char: str) -> list[_Element]:
+    """The collation elements ICU reads one base character as.
 
     Args:
-        char: A single character.
+        char: A single character that is not a combining mark.
 
     Returns:
-        One (primary, secondary, tertiary) triple per character ICU reads it
-        as - two for ß, which it reads as "ss". The primary is where the base
-        character sorts; the secondary its variant and accents; the tertiary
-        its case, lower first as ICU's English order puts it.
+        One element per character ICU reads it as - two for ß, which it reads
+        as "ss" and sorts just after it. The primary is where the character
+        sorts; the secondary its own weight and, for a variant such as ø or
+        ’, the variant's; the tertiary its case, lower first as ICU's English
+        order puts it, then which variant it is, then whether it is half
+        of an expansion ICU tells apart only there. Accents are added to the
+        secondary by the caller.
     """
-    decomposed = unicodedata.normalize("NFD", char)
-    base, accents = decomposed[0], tuple(ord(mark) for mark in decomposed[1:])
-    lower = base.lower()
+    lower = char.lower()
     if len(lower) != 1:  # İ lowercases to two characters; ICU sorts it as I
-        lower = base
-    case = 1 if base != lower else 0
+        lower = char
+    case = 1 if char != lower else 0
     if lower in icu_order.EXPANSIONS:
-        return [
-            (primary, (*secondary, *accents), case)
-            for part in icu_order.EXPANSIONS[lower]
-            for primary, secondary, _ in _icu_weights(part)
-        ]
+        parts = _icu_elements_of(icu_order.EXPANSIONS[lower])
+        accented = lower in icu_order.ACCENTED_EXPANSIONS
+        for element in parts:
+            if accented:  # ß differs from ss as an accent would
+                element.secondary[0] = 1
+            else:  # ǳ differs from dz only as case would
+                element.tertiary = (case, element.tertiary[1], 1)
+                continue
+            element.tertiary = (case, element.tertiary[1], 0)
+        return parts
+    secondary = [0]
+    variant = 0
     if lower in _ICU_RANK:
         group, variant = _ICU_RANK[lower]
-        return [((group,), (variant, *accents), case)]
-    if lower.isdigit():
-        digit = str(unicodedata.digit(lower, 0))
-        return [((_ICU_RANK[digit][0],), accents, case)]
-    if lower.isspace():
-        return [((_ICU_RANK[" "][0],), accents, case)]
-    if unicodedata.category(lower).startswith("L"):
-        return [((_ICU_UNLISTED_LETTER, ord(lower)), accents, case)]
-    return [((_ICU_UNLISTED_SYMBOL, 1 + ord(lower)), accents, case)]
+        primary: tuple[int, ...] = (group,)
+        if lower in icu_order.VARIANTS:
+            secondary.append(_ICU_ACCENT_FLOOR + icu_order.VARIANTS[lower])
+    elif lower.isdigit():
+        primary = (_ICU_RANK[str(unicodedata.digit(lower, 0))][0],)
+    elif lower.isspace():
+        primary = (_ICU_RANK[" "][0],)
+    elif unicodedata.category(lower).startswith("L"):
+        primary = (_ICU_UNLISTED_LETTER, ord(lower))
+    else:
+        primary = (_ICU_UNLISTED_SYMBOL, 1 + ord(lower))
+    return [_Element(primary, secondary, (case, variant, 0))]
+
+
+def _icu_elements_of(text: str) -> list[_Element]:
+    """The collation elements of a string, each accent on the letter before it.
+
+    Args:
+        text: The string, in any normal form: it is decomposed here.
+
+    Returns:
+        Its elements, in order.
+    """
+    elements: list[_Element] = []
+    for char in unicodedata.normalize("NFD", text):
+        if unicodedata.category(char).startswith("M"):
+            weight = _ICU_MARK_WEIGHT.get(char, _ICU_UNLISTED_MARK)
+            if not elements:  # an accent on nothing: weighed, with no primary
+                elements.append(_Element((), [], (0, 0, 0)))
+            elements[-1].secondary.append(weight)
+            continue
+        elements.extend(_icu_elements(char))
+    return elements
 
 
 def _icu_key(text: str) -> tuple[tuple[Any, ...], ...]:
     """A sort key that orders strings the way ICU's `localeCompare` does.
 
-    All primary weights first, then secondary, then case: ICU compares a whole
-    string at one level before it looks at the next.
+    All primary weights first, then secondary, then tertiary: ICU compares a
+    whole string at one level before it looks at the next, and at each level
+    as one run across the string - so `eá` sorts before `éa`. The text is
+    decomposed first, so an accent counts as an accent on the letter before
+    it however it was spelled: é as one character or as e and a combining
+    acute. Checked against Node on 160,000 lists built to break it; the one
+    order still missed is a digraph with a combining accent against the
+    precomposed digraph (ǳ + caron against ǆ), which ICU tells apart by
+    compatibility form.
 
     Args:
         text: The string to order.
@@ -277,11 +335,11 @@ def _icu_key(text: str) -> tuple[tuple[Any, ...], ...]:
     Returns:
         The key.
     """
-    weights = [w for char in text for w in _icu_weights(char)]
+    elements = _icu_elements_of(text)
     return (
-        tuple(w[0] for w in weights),
-        tuple(w[1] for w in weights),
-        tuple(w[2] for w in weights),
+        tuple(element.primary for element in elements if element.primary),
+        tuple(weight for element in elements for weight in element.secondary),
+        tuple(element.tertiary for element in elements),
     )
 
 
@@ -375,6 +433,11 @@ def _to_disk(data: dict[str, Any]) -> dict[str, Any]:
     rating = fields.get("rating")
     if isinstance(rating, int) and not isinstance(rating, bool) and 1 <= rating <= 5:
         fields["rating"] = RATING_STARS[rating - 1]
+    # Any other rating was on the note already: setting one is refused upstream
+    # (`validate_field_value`). It is carried as found rather than refused here,
+    # because refusing would block every unrelated write to the note - 266
+    # Exocortex notes say `rating: 0` until `migrate osk` decides what it
+    # meant (#247) - and dropping it would decide that in passing (#256 review).
 
     own = fields.get("tags")
     if isinstance(own, str):
