@@ -12,6 +12,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "libris"
 EXTENSION = ROOT / "extension"
@@ -35,6 +37,29 @@ RETIRED_CANDIDATE_ATTRIBUTES = {"thumbnail": "cover", "published_date": "publish
 # to name the old field. #247 deletes it along with the other Exocortex
 # migrations; until then it is the one named exemption.
 _EXEMPT = {"migrate.py": {"_render_formats", "plan_note_format_migration"}}
+
+
+def _names_a_retired_field(text: str) -> str | None:
+    """Whether a string literal names a retired field, as a key or a YAML line.
+
+    A key is the whole string. A YAML line can be any line of it, indented or
+    not: a composed note is one literal, or several adjacent ones that Python
+    joins into one, with its keys on every line but the first.
+
+    Args:
+        text: The literal's value.
+
+    Returns:
+        The retired name, or None when the literal names none.
+    """
+    if text in RETIRED_FIELDS:
+        return text
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        for old in RETIRED_FIELDS:
+            if stripped.startswith(f"{old}:"):
+                return old
+    return None
 
 
 def _retired_names_in(source: str, exempt: set[str]) -> list[str]:
@@ -61,12 +86,10 @@ def _retired_names_in(source: str, exempt: set[str]) -> list[str]:
     found: list[str] = []
     for node in ast.walk(tree):
         name = None
-        # As a key or a YAML line: "format", or "format:" in a composed note.
+        # As a key or a YAML line: "format", or "format:" on any line of a
+        # composed note.
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.value in RETIRED_FIELDS or any(
-                node.value.startswith(f"{old}:") for old in RETIRED_FIELDS
-            ):
-                name = node.value
+            name = _names_a_retired_field(node.value)
         # As a parameter, a keyword argument, an attribute or a declared field:
         # an MCP tool's `format=`, a model's `page_count: int`, `book.genres`.
         elif isinstance(node, ast.arg) and node.arg in attribute_names:
@@ -117,13 +140,91 @@ def test_the_exemptions_still_exist():
         assert functions <= defined, f"{module}: {sorted(functions - defined)}"
 
 
-_RETIRED_IN_SCRIPT = re.compile(
-    r"\.(?:"
-    + "|".join(RETIRED_FIELDS.keys() | RETIRED_CANDIDATE_ATTRIBUTES.keys())
-    + r")\b|[\"'](?:"
-    + "|".join(RETIRED_FIELDS)
-    + r")[\"']"
+# Every way a script reaches a field by name. The extension has no legacy keys
+# to read, so a candidate's old names are retired there in every form.
+_SCRIPT_NAMES = "|".join(
+    sorted(RETIRED_FIELDS.keys() | RETIRED_CANDIDATE_ATTRIBUTES.keys())
 )
+_RETIRED_IN_SCRIPT = re.compile(
+    # candidate.thumbnail
+    rf"\.(?:{_SCRIPT_NAMES})\b"
+    # "format" anywhere: a quoted key, or candidate["thumbnail"]
+    rf"|[\"'`](?:{_SCRIPT_NAMES})[\"'`]"
+    # { format: [...] }, an unquoted object key
+    rf"|(?<![\w$.])(?:{_SCRIPT_NAMES})\s*:"
+)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "if (candidate.thumbnail) {",
+        'const cover = candidate["thumbnail"];',
+        "const year = candidate['published_date'];",
+        'body.overrides = { "format": ["Audiobook"] };',
+        'body.overrides = { format: ["Audiobook"] };',
+        "  series: name,",
+        "fields.genres.values",
+    ],
+)
+def test_the_script_check_sees_each_way_a_field_is_named(line):
+    # Then each spelling of a retired field in a script is caught
+    assert _RETIRED_IN_SCRIPT.search(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "if (candidate.cover) {",
+        'body.overrides = { consumed_via: ["Audiobook"] };',
+        "const information = 1;",
+        "text.textContent = `${describe(candidate)}`;",
+        "label: 'Formats',",
+    ],
+)
+def test_the_script_check_passes_the_new_names(line):
+    # Then a script using the new names, or a word that merely contains an old
+    # one, is not flagged
+    assert not _RETIRED_IN_SCRIPT.search(line)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "format",
+        "page_count: 412\n",
+        "title: Dune\npage_count: 412\n",
+        "---\ntitle: Dune\n  genres:\n    - Fiction\n",
+        "title: Dune\nseries: Dune Chronicles\n",
+    ],
+)
+def test_the_python_check_sees_a_retired_key_on_any_line(text):
+    # Then a key, or a YAML key on any line of a composed note, is caught
+    assert _names_a_retired_field(text) is not None
+
+
+def test_the_module_check_sees_a_key_split_across_adjacent_literals():
+    # Given a module composing a note from adjacent literals, a retired key in
+    # the second. Held as source text, so a formatter cannot join them.
+    source = 'NOTE = (\n    "title: Dune\\n"\n    "series: Dune Chronicles\\n"\n)\n'
+
+    # Then the module check sees it: Python joins adjacent literals into one,
+    # and the key sits on that one string's second line
+    assert _retired_names_in(source, set()) == ["line 2: 'series'"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "consumed_via",
+        "title: Dune\npages: 412\n",
+        "No such format: 'xml'. Use json or csv.",
+        "formats",
+    ],
+)
+def test_the_python_check_passes_the_new_names(text):
+    # Then new names, and prose that mentions an old word, are not flagged
+    assert _names_a_retired_field(text) is None
 
 
 def test_the_extension_uses_no_retired_field_name():
