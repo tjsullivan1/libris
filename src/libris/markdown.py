@@ -24,6 +24,7 @@ from .note_format import (
     add_missing_title_heading,
     carries_template_syntax,
     load_book_frontmatter,
+    migrate_legacy_fields,
     mint_libris_id,
     name_key,
     normalize_field_value,
@@ -45,21 +46,6 @@ _FRONTMATTER_DEFAULTS = {"status": "To Read"}
 # migrated from years ago cannot disagree about which fields exist.
 DEFAULT_FRONTMATTER = {
     name: _FRONTMATTER_DEFAULTS.get(name) for name in MODELLED_FIELDS
-}
-
-# Maps legacy/extraneous field names to their canonical counterparts.
-FIELD_MIGRATIONS = {
-    "Type Read": "consumed_via",
-    "Rating out of 5": "rating",
-    "Referred From": "referred_by",
-    "Date Read": "date_finished",
-    "Date Added": "date_added",
-    "Status": "status",
-    "Author": "authors",
-    # Names this code wrote before ADR 0005 settled the canonical vocabulary.
-    "author": "authors",
-    "published_date": "published_on",
-    "thumbnail": "cover",
 }
 
 
@@ -1274,12 +1260,8 @@ def ensure_frontmatter_fields(
     updated = False
 
     # Migrate legacy field names to canonical ones.
-    for old_name, new_name in FIELD_MIGRATIONS.items():
-        if old_name in data:
-            if data.get(new_name) is None:
-                data[new_name] = data[old_name]
-            del data[old_name]
-            updated = True
+    if migrate_legacy_fields(data):
+        updated = True
 
     for key, default in DEFAULT_FRONTMATTER.items():
         if key not in data:

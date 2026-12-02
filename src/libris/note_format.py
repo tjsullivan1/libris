@@ -437,6 +437,47 @@ def _map_names(value: object, change: Callable[[str], str]) -> object:
     return value
 
 
+# Maps legacy/extraneous field names to their canonical counterparts.
+FIELD_MIGRATIONS = {
+    "Type Read": "consumed_via",
+    "Rating out of 5": "rating",
+    "Referred From": "referred_by",
+    "Date Read": "date_finished",
+    "Date Added": "date_added",
+    "Status": "status",
+    "Author": "authors",
+    # Names this code wrote before ADR 0005 settled the canonical vocabulary.
+    "author": "authors",
+    "published_date": "published_on",
+    "thumbnail": "cover",
+}
+
+
+def migrate_legacy_fields(data: dict[str, Any]) -> bool:
+    """Move each legacy field's value to its canonical name, in place.
+
+    A canonical field that already holds a value keeps it; otherwise the first
+    legacy name holding one, in `FIELD_MIGRATIONS` order, supplies it. Every
+    legacy name is removed either way. The one statement of that precedence:
+    cleanup migrates by it, and the links kept on write are read by it, so a
+    link under `Author` survives the move to `authors` (#257 review).
+
+    Args:
+        data: Frontmatter, as read.
+
+    Returns:
+        Whether any legacy name was found.
+    """
+    migrated = False
+    for old_name, new_name in FIELD_MIGRATIONS.items():
+        if old_name in data:
+            if data.get(new_name) is None:
+                data[new_name] = data[old_name]
+            del data[old_name]
+            migrated = True
+    return migrated
+
+
 def _links_on_disk(on_disk: Sequence[str]) -> dict[str, dict[str, str]]:
     """The links the note on disk holds, per field, by the name each stands for.
 
@@ -457,6 +498,10 @@ def _links_on_disk(on_disk: Sequence[str]) -> dict[str, dict[str, str]]:
             continue
         if not isinstance(raw, dict):
             continue
+        # A link written under a legacy name is the field's link once cleanup
+        # has moved it, and only if cleanup would move that value.
+        raw = dict(raw)
+        migrate_legacy_fields(raw)
         for field in LINKABLE_FIELDS:
             values = raw.get(field)
             for value in values if isinstance(values, list) else [values]:

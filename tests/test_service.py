@@ -1831,6 +1831,60 @@ def test_every_writer_keeps_the_links_it_did_not_change(tmp_path, write, field):
     assert f"{field}:{_yaml_value(link)}\n" in text
 
 
+def _cleaned_frontmatter(tmp_path, frontmatter):
+    """Run cleanup over a hand-typed note, and hand back its frontmatter."""
+    from libris.markdown import ensure_frontmatter_fields
+
+    path = tmp_path / "Dune.md"
+    path.write_text(f"---\ntitle: Dune\n{frontmatter}---\n\n# Dune\n", encoding="utf-8")
+    ensure_frontmatter_fields(path)
+    return path.read_text(encoding="utf-8").split("---")[1]
+
+
+@pytest.mark.parametrize(
+    ("legacy", "kept"),
+    [
+        ('Author: "[[Frank Herbert]]"\n', 'authors:\n  - "[[Frank Herbert]]"\n'),
+        (
+            'author: "[[Frank Herbert (Person)|Frank Herbert]]"\n',
+            'authors:\n  - "[[Frank Herbert (Person)|Frank Herbert]]"\n',
+        ),
+        ('Referred From: "[[Reddit]]"\n', 'referred_by: "[[Reddit]]"\n'),
+    ],
+)
+def test_cleanup_keeps_a_link_under_a_legacy_name(tmp_path, legacy, kept):
+    # Given a note whose link sits under a name cleanup migrates
+    # When cleanup moves it to the canonical name
+    frontmatter = _cleaned_frontmatter(tmp_path, legacy)
+
+    # Then the link moves with it (#257 review)
+    assert kept in frontmatter
+
+
+def test_a_legacy_link_cleanup_discards_is_not_borrowed(tmp_path):
+    # Given a canonical author, and a legacy one linking the same name
+    frontmatter = _cleaned_frontmatter(
+        tmp_path,
+        "authors:\n  - Frank Herbert\n"
+        'Author: "[[Frank Herbert (Person)|Frank Herbert]]"\n',
+    )
+
+    # Then the canonical value wins, as cleanup decides, and stays plain
+    assert "authors:\n  - Frank Herbert\n" in frontmatter
+    assert "[[" not in frontmatter
+
+
+def test_the_first_legacy_name_wins_and_keeps_its_link(tmp_path):
+    # Given both legacy author names, linking different people
+    frontmatter = _cleaned_frontmatter(
+        tmp_path, 'Author: "[[Frank Herbert]]"\nauthor: "[[Brian Herbert]]"\n'
+    )
+
+    # Then `Author` wins, as cleanup decides, with its link
+    assert 'authors:\n  - "[[Frank Herbert]]"\n' in frontmatter
+    assert "Brian" not in frontmatter
+
+
 @pytest.mark.parametrize(
     "author", ["[[Frank Herbert]]", "[[Frank Herbert (Person)|Frank Herbert]]"]
 )
