@@ -108,11 +108,11 @@ class BookCandidate:
     title: str
     authors: list[str]
     isbn: str | None = None
-    page_count: int | None = None
-    published_date: str | None = None
+    pages: int | None = None
+    published_on: str | None = None
     google_books_id: str = ""
-    thumbnail: str | None = None
-    genres: list[str] = field(default_factory=list)
+    cover: str | None = None
+    categories: list[str] = field(default_factory=list)
     description: str | None = None
     source: str = "google_books"
 
@@ -305,11 +305,11 @@ class GoogleBooksClient:
             title=volume_info.get("title", UNKNOWN_TITLE),
             authors=volume_info.get("authors", [UNKNOWN_AUTHOR]),
             isbn=isbn,
-            page_count=volume_info.get("pageCount"),
-            published_date=volume_info.get("publishedDate"),
+            pages=volume_info.get("pageCount"),
+            published_on=volume_info.get("publishedDate"),
             google_books_id=item.get("id"),
-            thumbnail=volume_info.get("imageLinks", {}).get("thumbnail"),
-            genres=volume_info.get("categories", []),
+            cover=volume_info.get("imageLinks", {}).get("thumbnail"),
+            categories=volume_info.get("categories", []),
             description=volume_info.get("description"),
         )
 

@@ -24,14 +24,16 @@ from .note_format import validate_field_value
 class ImportBook:
     """A book from an import source, paired with how that source says it was read.
 
-    The candidate carries what the source knows about the book; status and format
+    The candidate carries what the source knows about the book; status and how it
     are reading state and travel separately, because they are not metadata about
     the book itself.
     """
 
     candidate: BookCandidate
     status: str  # "Read", "To Read", "Reading"
-    format: list[str] = field(default_factory=list)  # see note_format.FORMAT_VALUES
+    consumed_via: list[str] = field(
+        default_factory=list
+    )  # see note_format.CONSUMED_VIA_VALUES
     source_format: str = ""
 
     @property
@@ -73,7 +75,7 @@ def parse_audible_json(path: Path) -> List[ImportBook]:
             ImportBook(
                 candidate=BookCandidate(title=title, authors=authors, source="audible"),
                 status=status,
-                format=["Audiobook"],
+                consumed_via=["Audiobook"],
                 source_format="audible-json",
             )
         )
@@ -221,9 +223,9 @@ def _check_duplicate(
     if existing_status == "To Read" and book.status == "Read":
         updates.append("status")
 
-    existing_format = fm.get("format")
-    if not existing_format and book.format:
-        updates.append("format")
+    existing_consumed_via = fm.get("consumed_via")
+    if not existing_consumed_via and book.consumed_via:
+        updates.append("consumed_via")
 
     return (note.path, fm, updates)
 
@@ -248,16 +250,16 @@ def _apply_updates(path: Path, book: ImportBook, updates: List[str]) -> bool:
     if "status" in updates:
         # Checked before the note is opened, so a bad value refuses the whole
         # update rather than surfacing halfway through it. Status only: an
-        # import's format has never been validated here, and this change is
+        # import's consumed_via has never been validated here, and this change is
         # about how the fields land, not which values are allowed.
         validate_field_value("status", book.status)
         changes["status"] = book.status
-    if "format" in updates:
-        changes["format"] = book.format
+    if "consumed_via" in updates:
+        changes["consumed_via"] = book.consumed_via
     if not changes:
         return True
 
-    # Every field in one write. Status and format used to be two writes, so a
+    # Every field in one write. Status and consumed_via used to be two writes, so a
     # note that moved or became unreadable between them kept the status and was
     # reported as skipped - a partial import described as none (#127 review).
     # `set_frontmatter_fields` also carries the body across untouched (#99) and
@@ -266,7 +268,7 @@ def _apply_updates(path: Path, book: ImportBook, updates: List[str]) -> bool:
         set_frontmatter_fields(path, changes)
     except (FrontmatterUnreadable, OSError):
         # Report the note as untouched rather than guessing at its shape. There
-        # is deliberately no regex fallback for broken YAML: format is a list
+        # is deliberately no regex fallback for broken YAML: consumed_via is a list
         # (ADR 0017), and a line-level substitution would write a Python repr and
         # strand the block items below it, turning a note we could not parse into
         # one nobody can. An import run writes many notes and must not stop on
@@ -304,7 +306,9 @@ def run_import(
             result.held_books.append(book)
         elif dup is None:
             if apply:
-                overrides = {"format": book.format} if book.format else None
+                overrides = (
+                    {"consumed_via": book.consumed_via} if book.consumed_via else None
+                )
                 # An import must not stop on one note, as it does not for an
                 # update (#168): earlier books are already written, and a run
                 # that ends here never reports them (#170). `NoteNameTaken` is

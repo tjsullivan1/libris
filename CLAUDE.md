@@ -7,7 +7,8 @@ See also: [AGENTS.md](AGENTS.md)
 ## Claude-Specific Notes
 
 - When starting on a new task, ask the user if a branch already exists. If it doesn't, create a new branch.
-- When feature development/bug fix is complete, ask user if they would like a PR.
+- When feature development/bug fix is complete, open the PR without asking, then tell the user
+  to review its description. Asking first was a question answered "yes" every time.
 - Use GitHub Issues for issue tracking — reference issues in commits and PRs.
 - When the user relays feedback from a code review, read the whole review before acting:
   `gh api repos/tjsullivan1/libris/pulls/<N>/comments` lists every inline comment. A relayed

@@ -73,11 +73,11 @@ class CandidateModel(BaseModel):
     title: str
     authors: list[str] = []
     isbn: str | None = None
-    page_count: int | None = None
-    published_date: str | None = None
+    pages: int | None = None
+    published_on: str | None = None
     google_books_id: str = ""
-    thumbnail: str | None = None
-    genres: list[str] = []
+    cover: str | None = None
+    categories: list[str] = []
     description: str | None = None
 
     @classmethod
@@ -87,11 +87,11 @@ class CandidateModel(BaseModel):
             title=candidate.title,
             authors=candidate.authors,
             isbn=candidate.isbn,
-            page_count=candidate.page_count,
-            published_date=candidate.published_date,
+            pages=candidate.pages,
+            published_on=candidate.published_on,
             google_books_id=candidate.google_books_id,
-            thumbnail=candidate.thumbnail,
-            genres=candidate.genres,
+            cover=candidate.cover,
+            categories=candidate.categories,
             description=candidate.description,
         )
 
@@ -101,11 +101,11 @@ class CandidateModel(BaseModel):
             title=self.title,
             authors=self.authors,
             isbn=self.isbn,
-            page_count=self.page_count,
-            published_date=self.published_date,
+            pages=self.pages,
+            published_on=self.published_on,
             google_books_id=self.google_books_id,
-            thumbnail=self.thumbnail,
-            genres=self.genres,
+            cover=self.cover,
+            categories=self.categories,
             description=self.description,
         )
 
@@ -418,7 +418,7 @@ def create_app() -> FastAPI:
         Served rather than restated by each client, because ADR 0005 makes the
         vault's own vocabulary canonical and ADR 0020 builds clients that can be
         pointed at a second Library. `multi` travels too: without it a Surface
-        would still have to know from somewhere that a Format is several values
+        would still have to know from somewhere that Consumed Via is several values
         and a Status is one.
         """
         return FieldVocabularies(

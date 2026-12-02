@@ -1099,10 +1099,10 @@ def test_a_multi_valued_field_takes_several_values(tmp_path, update):
     note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
 
     # When both formats are recorded
-    update(note, {"format": ["Physical", "Audiobook"]})
+    update(note, {"consumed_via": ["Physical", "Audiobook"]})
 
     # Then both stand. Several at once is normal for a Format (ADR 0017).
-    assert _read_back(tmp_path, note.libris_id).frontmatter["format"] == [
+    assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
         "Physical",
         "Audiobook",
     ]
@@ -1639,15 +1639,17 @@ def test_an_empty_string_does_not_clear_a_field(tmp_path, update):
 
 def test_an_empty_list_does_not_clear_a_multi_valued_field(tmp_path, update):
     # Given a book recorded in two formats
-    note = _shelve(tmp_path, "Dune", ["Frank Herbert"], format=["Physical", "Ebook"])
+    note = _shelve(
+        tmp_path, "Dune", ["Frank Herbert"], consumed_via=["Physical", "Ebook"]
+    )
 
     # When an empty list arrives for it
     # Then it is refused. This one is quieter still: an empty list passes
     # validation entry by entry because there are no entries, and then
     # normalize_field_value turns it into None - a clear nobody asked for.
     with pytest.raises(ValueError):
-        update(note, {"format": []})
-    assert _read_back(tmp_path, note.libris_id).frontmatter["format"] == [
+        update(note, {"consumed_via": []})
+    assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
         "Physical",
         "Ebook",
     ]
@@ -1694,16 +1696,17 @@ def test_a_format_written_as_a_bare_string_is_repaired_not_refused(tmp_path, upd
     note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
     raw = note.path.read_text(encoding="utf-8")
     # The fixture edits the note as Libris spells it; a new spelling must fail here.
-    assert "\nformat:\n" in raw
+    assert "\nconsumed_via:\n" in raw
     note.path.write_text(
-        raw.replace("\nformat:\n", "\nformat: Physical\n", 1), encoding="utf-8"
+        raw.replace("\nconsumed_via:\n", "\nconsumed_via: Physical\n", 1),
+        encoding="utf-8",
     )
 
     # When a second format is recorded
-    update(note, {"format": ["Physical", "Audiobook"]})
+    update(note, {"consumed_via": ["Physical", "Audiobook"]})
 
     # Then the write lands
-    assert _read_back(tmp_path, note.libris_id).frontmatter["format"] == [
+    assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
         "Physical",
         "Audiobook",
     ]
@@ -1714,12 +1717,12 @@ def test_a_format_is_repaired_before_it_is_judged(tmp_path, update):
     note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
 
     # When it arrives that way
-    update(note, {"format": ["physical", "EBOOK"]})
+    update(note, {"consumed_via": ["physical", "EBOOK"]})
 
     # Then it is repaired and written, rather than refused for a spelling the
     # Library corrects on every other pass. Validating before normalizing judged
     # one value and wrote a different one.
-    assert _read_back(tmp_path, note.libris_id).frontmatter["format"] == [
+    assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
         "Physical",
         "Ebook",
     ]
@@ -1727,14 +1730,16 @@ def test_a_format_is_repaired_before_it_is_judged(tmp_path, update):
 
 def test_a_format_of_nothing_recognisable_is_still_refused(tmp_path, update):
     # Given a format holding no value the Library defines
-    note = _shelve(tmp_path, "Dune", ["Frank Herbert"], format=["Physical"])
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"], consumed_via=["Physical"])
 
     # When it arrives
     # Then it is refused rather than normalized away to nothing. Repairing before
     # judging must not become a second route to clearing a field.
     with pytest.raises(ValueError):
-        update(note, {"format": ["papyrus"]})
-    assert _read_back(tmp_path, note.libris_id).frontmatter["format"] == ["Physical"]
+        update(note, {"consumed_via": ["papyrus"]})
+    assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
+        "Physical"
+    ]
 
 
 # --- an ISBN is an identifier, not a number (#105) --------------------------
@@ -2389,18 +2394,18 @@ def test_a_damaged_genre_is_repaired(tmp_path):
     path = _damaged_note(
         vault,
         "genre.md",
-        'title: Poems\ngenres:\n  - "Po�sie"\n  - Fiction',
+        'title: Poems\ncategories:\n  - "Po�sie"\n  - Fiction',
     )
     damage = find_encoding_damage(vault)[0]
     repair = service.EncodingRepair(
-        damage=damage, fields=[service.FieldRepair("genres", "Po�sie", "Poésie")]
+        damage=damage, fields=[service.FieldRepair("categories", "Po�sie", "Poésie")]
     )
 
     # When it is applied
     applied = service.apply_encoding_repair(repair)
 
     # Then it lands, and is counted
-    assert BookNote.read(path).frontmatter["genres"] == ["Poésie", "Fiction"]
+    assert BookNote.read(path).frontmatter["categories"] == ["Poésie", "Fiction"]
     assert applied == 1
 
 

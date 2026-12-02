@@ -26,11 +26,11 @@ from .api import BookCandidate, GoogleBooksClient
 from .cosmos_store import CountsMissing
 from .markdown import BookNote, NoteNameTaken, NoteWriteFailed
 from .note_format import (
-    FORMAT_VALUES,
+    CONSUMED_VIA_VALUES,
     PRIORITY_VALUES,
     STATUS_VALUES,
     InvalidFieldValue,
-    read_formats,
+    read_consumed_via,
 )
 from .store import LibraryStore, ShelfStore
 
@@ -46,7 +46,7 @@ from .store import LibraryStore, ShelfStore
 # bug once, hence this note.
 Status = Literal[STATUS_VALUES]
 Priority = Literal[PRIORITY_VALUES]
-Format = Literal[FORMAT_VALUES]
+ConsumedVia = Literal[CONSUMED_VIA_VALUES]
 
 INSTRUCTIONS = """\
 Libris tracks which books someone has read, is reading, or means to read.
@@ -126,8 +126,8 @@ class Book(BaseModel):
     status: str | None = None
     priority: str | None = None
     rating: str | None = None
-    series: str | None = None
-    format: list[str] = []
+    franchise: str | None = None
+    consumed_via: list[str] = []
     date_started: str | None = None
     date_finished: str | None = None
     path: str | None = Field(
@@ -140,12 +140,12 @@ class Book(BaseModel):
         """Build the tool form of a Book Note."""
         frontmatter = note.frontmatter
         # Read through the vocabulary's own reader rather than trusting the
-        # shape on disk. `format` is a list in most notes and a bare string in
+        # shape on disk. `consumed_via` is a list in most notes and a bare string in
         # some - two on the Shelf today - and Obsidian writes the field where
         # Libris cannot guard it (ADR 0017), so the shape is not ours to assume.
-        # Testing `isinstance(..., list)` reported no format at all for those
+        # Testing `isinstance(..., list)` reported no medium at all for those
         # notes, and dropped the case repair besides.
-        formats = read_formats(frontmatter.get("format"))
+        consumed_via = read_consumed_via(frontmatter.get("consumed_via"))
         return cls(
             libris_id=note.libris_id,
             title=note.title,
@@ -153,8 +153,8 @@ class Book(BaseModel):
             status=_text(frontmatter.get("status")),
             priority=_text(frontmatter.get("priority")),
             rating=_text(frontmatter.get("rating")),
-            series=_text(frontmatter.get("series")),
-            format=formats,
+            franchise=_text(frontmatter.get("franchise")),
+            consumed_via=consumed_via,
             date_started=_text(frontmatter.get("date_started")),
             date_finished=_text(frontmatter.get("date_finished")),
             path=str(note.path),
@@ -180,8 +180,8 @@ class Candidate(BaseModel):
     google_books_id: str = Field(description="Pass this to add_book.")
     title: str
     authors: list[str]
-    published_date: str | None = None
-    page_count: int | None = None
+    published_on: str | None = None
+    pages: int | None = None
     isbn: str | None = None
 
 
@@ -349,8 +349,8 @@ def create_server(
                 google_books_id=c.google_books_id,
                 title=c.title,
                 authors=c.authors,
-                published_date=c.published_date,
-                page_count=c.page_count,
+                published_on=c.published_on,
+                pages=c.pages,
                 isbn=c.isbn,
             )
             for c in candidates
@@ -364,7 +364,7 @@ def create_server(
         ],
         status: Status | None = None,
         priority: Priority | None = None,
-        format: list[Format] | None = None,
+        consumed_via: list[ConsumedVia] | None = None,
         date_started: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         date_finished: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         confirm: Annotated[
@@ -424,8 +424,8 @@ def create_server(
             overrides["status"] = status
         if priority is not None:
             overrides["priority"] = priority
-        if format is not None:
-            overrides["format"] = list(format)
+        if consumed_via is not None:
+            overrides["consumed_via"] = list(consumed_via)
         if date_started is not None:
             overrides["date_started"] = date_started
         if date_finished is not None:
@@ -470,7 +470,7 @@ def create_server(
         status: Status | None = None,
         priority: Priority | None = None,
         rating: int | None = None,
-        format: list[Format] | None = None,
+        consumed_via: list[ConsumedVia] | None = None,
         date_started: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         date_finished: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
     ) -> WriteAnswer:
@@ -489,7 +489,10 @@ def create_server(
             ("status", status),
             ("priority", priority),
             ("rating", rating),
-            ("format", list(format) if format is not None else None),
+            (
+                "consumed_via",
+                list(consumed_via) if consumed_via is not None else None,
+            ),
             ("date_started", date_started),
             ("date_finished", date_finished),
         ):

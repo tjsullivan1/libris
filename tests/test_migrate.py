@@ -83,7 +83,7 @@ def test_reordering_groups_fields_and_adds_the_missing_ones():
     assert keys[0] == "libris_id"
     assert keys.index("title") < keys.index("status")
     assert keys[-1] == "date_created"
-    assert "priority" in keys and "series" in keys
+    assert "priority" in keys and "franchise" in keys
 
 
 def test_reordering_does_not_rewrite_values_it_did_not_change():

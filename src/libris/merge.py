@@ -67,7 +67,7 @@ def _resolve_field_value(
     Priority rules:
     - If either is None/empty, use the other
     - Special handling for 'status': "Read" beats "To Read"
-    - For lists (author, genres, tags): merge unique items
+    - For lists (author, categories, tags): merge unique items
     - For other fields with conflict: return None and mark conflict
     """
     # Normalize None and empty string

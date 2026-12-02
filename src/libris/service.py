@@ -1236,7 +1236,7 @@ def _checked_update_fields(fields: dict[str, object]) -> dict[str, object]:
             )
         if value is None or (isinstance(value, (str, list, dict)) and not value):
             # Null is the obvious way to erase a field by accident; the empty
-            # string and the empty list are the quiet ones. `format: []` reaches
+            # string and the empty list are the quiet ones. `consumed_via: []` reaches
             # normalize_field_value and comes back None, and an empty string
             # writes an empty field - both are a clear, arrived at without
             # anyone asking for one. A model that emits any of the three for
@@ -1250,7 +1250,7 @@ def _checked_update_fields(fields: dict[str, object]) -> dict[str, object]:
             )
         # Repair the shape, then check the repaired value, then write exactly
         # what was checked. Validating first meant judging one value and writing
-        # another: `format: "audiobook"` and `["physical", "EBOOK"]` were both
+        # another: `consumed_via: "audiobook"` and `["physical", "EBOOK"]` were both
         # refused although normalization turns them into values the Library
         # defines, while `ensure_frontmatter_fields` repairs that same field on
         # every pass (ADR 0017). The MCP schema never sends those, but this is a
@@ -1259,7 +1259,7 @@ def _checked_update_fields(fields: dict[str, object]) -> dict[str, object]:
         if repaired is None or (
             isinstance(repaired, (str, list, dict)) and not repaired
         ):
-            # Normalization can empty a value that arrived non-empty - a format
+            # Normalization can empty a value that arrived non-empty - a medium
             # of unrecognised words comes back None - and that is a clear by
             # another route.
             raise ValueError(
@@ -1386,7 +1386,7 @@ LOST_CHARACTER = "�"
 # Frontmatter fields worth reporting damage in. Deliberately not every field: a
 # lost character in `google_books_id` would matter, but the id is what identifies
 # the book to repair it, so a damaged one is a different problem.
-_DAMAGE_FIELDS = ("title", "authors", "series", "referred_by", "genres")
+_DAMAGE_FIELDS = ("title", "authors", "franchise", "referred_by", "categories")
 
 
 @dataclass
@@ -2147,7 +2147,7 @@ def apply_encoding_repair(repair: EncodingRepair) -> int:
         applied = 0
         changes: dict[str, object] = {}
 
-        # Every list field is corrected element by element - authors and genres
+        # Every list field is corrected element by element - authors and categories
         # alike. Only authors was handled as a list, so a genre answer compared
         # a string to a list, matched nothing, and was dropped (#129 second
         # review). Positions come from the list as the note holds it now, so an

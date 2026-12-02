@@ -48,7 +48,7 @@ def _shelf(tmp_path: Path) -> Path:
         authors=["Frank Herbert"],
         status="Read",
         rating=5,
-        genres=["Science Fiction", "Classics"],
+        categories=["Science Fiction", "Classics"],
         date_added="2020-05-05",
         date_finished='"2021-01-02"',
     )
@@ -152,7 +152,7 @@ def test_export_csv_has_a_column_per_modelled_field(tmp_path):
 
 
 def test_export_csv_joins_the_fields_that_hold_several_values(tmp_path):
-    # Given a note with two genres
+    # Given a note with two categories
     _shelf(tmp_path)
 
     # When it is exported as CSV
@@ -161,7 +161,7 @@ def test_export_csv_joins_the_fields_that_hold_several_values(tmp_path):
     # Then they arrive in one cell, joined, rather than as a Python list repr
     assert result.exit_code == 0, result.output
     rows = list(csv.DictReader(io.StringIO(result.stdout)))
-    assert rows[0]["genres"] == "Science Fiction; Classics"
+    assert rows[0]["categories"] == "Science Fiction; Classics"
     assert rows[0]["authors"] == "Frank Herbert"
 
 
@@ -452,5 +452,5 @@ def test_csv_view_is_reachable_without_the_command(tmp_path):
     # Then every row has exactly the modelled columns, several values joined
     # and nothing written as an empty cell rather than "None"
     assert list(view[0]) == list(MODELLED_FIELDS)
-    assert view[0]["genres"] == "Science Fiction; Classics"
-    assert view[0]["series"] == ""
+    assert view[0]["categories"] == "Science Fiction; Classics"
+    assert view[0]["franchise"] == ""

@@ -85,7 +85,7 @@ def test_a_volume_is_fetched_by_its_own_id():
     assert candidate.title == "Dune"
     assert candidate.authors == ["Frank Herbert"]
     assert candidate.isbn == "9780441013593"
-    assert candidate.page_count == 412
+    assert candidate.pages == 412
     assert candidate.google_books_id == "dune-1"
     assert candidate.description == "A desert planet."
 

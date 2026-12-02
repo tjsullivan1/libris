@@ -327,7 +327,7 @@ permission for the default daemon only, and asks for anything else when you poin
 ### Using it
 
 Open a book page and click the Libris icon. The extension reads the page, asks Google Books, and
-shows you the matches. Pick one, set the status, format and rating, and add it.
+shows you the matches. Pick one, set the status, how you read it and the rating, and add it.
 
 - **Amazon** and **Goodreads** have scrapers that read identifiers directly.
 - **Anywhere else** falls back to Open Graph and JSON-LD metadata, so most bookshop sites work.
@@ -431,8 +431,8 @@ same command, name both: `'libris[mcp,sync]'`.
 | --- | --- |
 | `search_library` | Finds books you already have. Takes words that identify a book, an optional status, and a limit. Omit the query to list by status alone. |
 | `find_book` | Looks a book up in Google Books, to add it. This searches the outside world, not your Library. |
-| `add_book` | Adds a book by the Google Books id `find_book` returned, with its status, priority, format and dates. |
-| `update_book` | Sets a book's status, priority, rating, format or dates. |
+| `add_book` | Adds a book by the Google Books id `find_book` returned, with its status, priority, how it was read (`consumed_via`) and dates. |
+| `update_book` | Sets a book's status, priority, rating, how it was read (`consumed_via`) or dates. |
 
 There is deliberately no tool that reads a note's body, and none that writes one.
 
@@ -501,12 +501,12 @@ Filled from Google Books, and describing the edition rather than the reading.
 | Field | |
 | --- | --- |
 | `isbn` | Text, not a number, however it is written. `978-1440629570`, `161145736X` and an unquoted `9781643665504` are all read as the same kind of thing. |
-| `page_count` | |
-| `date_published` | |
+| `pages` | |
+| `published_on` | |
 | `google_books_id` | The volume this note was enriched from. |
-| `cover_thumbnail` | |
-| `genres` | A **list**, or a bare string for a single genre — 187 notes on this Shelf are written that way. |
-| `series` | |
+| `cover` | |
+| `categories` | A **list**, or a bare string for a single category — 187 notes on this Shelf are written that way. |
+| `franchise` | The one series the book belongs to. |
 
 ### Reading
 
@@ -519,7 +519,7 @@ and only they can say which stands (ADR 0018).
 | `status` | One of **To Read**, **Reading**, **Read**, **Not To Read**. |
 | `priority` | One of **Low**, **Medium**, **High**. |
 | `rating` | |
-| `format` | A **list**, each one of **Physical**, **Ebook**, **Audiobook** (ADR 0017). |
+| `consumed_via` | How the book was read: a **list**, each one of **Physical**, **Ebook**, **Audiobook** (ADR 0017, ADR 0038). |
 | `tags` | Conceptually a **list**, but written as a bare string when it holds one value — 2,239 notes on this Shelf do and 824 use a list, and both read the same. Every note carries `Book`. |
 | `referred_by` | Who suggested it. |
 

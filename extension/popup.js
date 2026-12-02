@@ -59,14 +59,14 @@ function renderCandidates(candidates) {
     const pick = document.createElement("button");
     pick.type = "button";
     pick.className = "pick";
-    if (candidate.thumbnail) {
+    if (candidate.cover) {
       const image = document.createElement("img");
-      image.src = candidate.thumbnail;
+      image.src = candidate.cover;
       image.alt = "";
       pick.append(image);
     }
     const text = document.createElement("div");
-    const year = (candidate.published_date || "").slice(0, 4);
+    const year = (candidate.published_on || "").slice(0, 4);
     text.textContent = `${describe(candidate)}${year ? ` (${year})` : ""}`;
     pick.append(text);
     pick.addEventListener("click", () => choose(candidate));

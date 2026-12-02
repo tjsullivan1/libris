@@ -17,11 +17,11 @@ from .api import BookCandidate
 # Fields counted when ranking which edition has the most complete metadata.
 COMPLETENESS_FIELDS = (
     "isbn",
-    "page_count",
-    "published_date",
+    "pages",
+    "published_on",
     "google_books_id",
-    "thumbnail",
-    "genres",
+    "cover",
+    "categories",
     "description",
 )
 

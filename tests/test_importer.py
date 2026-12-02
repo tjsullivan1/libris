@@ -67,7 +67,7 @@ def test_parse_audible_json_basic(tmp_path):
             "title": "The Great Book",
             "author": "Jane Smith",
             "narrator": "John Doe",
-            "series": "",
+            "franchise": "",
             "length": "8h 30m",
             "finished": "Yes",
             "progress": "Finished",
@@ -76,7 +76,7 @@ def test_parse_audible_json_basic(tmp_path):
             "title": "Another Book",
             "author": "Bob Jones, Alice Lee",
             "narrator": "Someone",
-            "series": "Series A , Book 1",
+            "franchise": "Series A , Book 1",
             "length": "4h",
             "finished": "No",
             "progress": "",
@@ -91,7 +91,7 @@ def test_parse_audible_json_basic(tmp_path):
     assert books[0].authors == ["Jane Smith"]
     assert books[0].status == "Read"
     # A list since ADR 0017: the reader may have a book in more than one medium.
-    assert books[0].format == ["Audiobook"]
+    assert books[0].consumed_via == ["Audiobook"]
     assert books[0].source_format == "audible-json"
 
     assert books[1].title == "Another Book"
@@ -175,10 +175,10 @@ def test_import_new_books_apply(tmp_path):
         content = f.read_text(encoding="utf-8")
         if "Book One" in content:
             assert "status: To Read" in content
-            assert "format:\n  - Audiobook" in content
+            assert "consumed_via:\n  - Audiobook" in content
         elif "Book Two" in content:
             assert "status: Read" in content
-            assert "format:\n  - Audiobook" in content
+            assert "consumed_via:\n  - Audiobook" in content
 
 
 def test_import_detects_duplicates(tmp_path):
@@ -193,7 +193,7 @@ def test_import_detects_duplicates(tmp_path):
         title="Existing Book",
         authors=["Author A"],
         status="Read",
-        format=["Audiobook"],
+        consumed_via=["Audiobook"],
     )
 
     data = [
@@ -220,7 +220,7 @@ def test_import_updates_status_on_duplicate(tmp_path):
         title="My Book",
         authors=["Author A"],
         status="To Read",
-        format=None,
+        consumed_via=None,
     )
 
     data = [{"title": "My Book", "author": "Author A", "finished": "Yes"}]
@@ -246,7 +246,7 @@ def test_import_updates_format_on_duplicate(tmp_path):
         title="My Book",
         authors=["Author A"],
         status="Read",
-        format=None,
+        consumed_via=None,
     )
 
     data = [{"title": "My Book", "author": "Author A", "finished": "Yes"}]
@@ -254,10 +254,10 @@ def test_import_updates_format_on_duplicate(tmp_path):
 
     result = run_import(json_file, vault, apply=True)
     assert len(result.updated_books) == 1
-    assert "format" in result.updated_books[0][2]
+    assert "consumed_via" in result.updated_books[0][2]
 
     content = existing.read_text(encoding="utf-8")
-    assert "format:\n  - Audiobook" in content
+    assert "consumed_via:\n  - Audiobook" in content
 
 
 def test_import_updates_format_when_field_missing(tmp_path):
@@ -278,10 +278,10 @@ def test_import_updates_format_when_field_missing(tmp_path):
 
     result = run_import(json_file, vault, apply=True)
     assert len(result.updated_books) == 1
-    assert "format" in result.updated_books[0][2]
+    assert "consumed_via" in result.updated_books[0][2]
 
     content = existing.read_text(encoding="utf-8")
-    assert "format:\n  - Audiobook" in content
+    assert "consumed_via:\n  - Audiobook" in content
 
 
 def test_import_updates_both_status_and_format(tmp_path):
@@ -295,7 +295,7 @@ def test_import_updates_both_status_and_format(tmp_path):
         title="My Book",
         authors=["Author A"],
         status="To Read",
-        format=None,
+        consumed_via=None,
     )
 
     data = [{"title": "My Book", "author": "Author A", "finished": "Yes"}]
@@ -305,11 +305,11 @@ def test_import_updates_both_status_and_format(tmp_path):
     assert len(result.updated_books) == 1
     updates = result.updated_books[0][2]
     assert "status" in updates
-    assert "format" in updates
+    assert "consumed_via" in updates
 
     content = existing.read_text(encoding="utf-8")
     assert "status: Read" in content
-    assert "format:\n  - Audiobook" in content
+    assert "consumed_via:\n  - Audiobook" in content
 
 
 def test_import_skips_up_to_date_duplicate(tmp_path):
@@ -323,7 +323,7 @@ def test_import_skips_up_to_date_duplicate(tmp_path):
         title="My Book",
         authors=["Author A"],
         status="Read",
-        format=["Audiobook"],
+        consumed_via=["Audiobook"],
     )
 
     data = [{"title": "My Book", "author": "Author A", "finished": "Yes"}]
@@ -361,7 +361,7 @@ def test_import_case_insensitive_duplicate(tmp_path):
         title="The Great Book",
         authors=["Jane Smith"],
         status="Read",
-        format=["Audiobook"],
+        consumed_via=["Audiobook"],
     )
 
     # Same book with different casing
@@ -582,17 +582,17 @@ def test_cli_import_unknown_format(tmp_path):
 def test_apply_updates_leaves_unparseable_frontmatter_alone(tmp_path):
     # Given a note whose frontmatter is not valid YAML
     path = tmp_path / "Broken.md"
-    original = "---\ntitle: [unclosed\nformat: null\n---\n\n# Broken\n"
+    original = "---\ntitle: [unclosed\nconsumed_via: null\n---\n\n# Broken\n"
     path.write_text(original, encoding="utf-8")
 
     book = ImportBook(
         candidate=BookCandidate(title="Broken", authors=["Someone"]),
         status="Read",
-        format=["Audiobook"],
+        consumed_via=["Audiobook"],
     )
 
     # When an import tries to update its format
-    applied = _apply_updates(path, book, ["format"])
+    applied = _apply_updates(path, book, ["consumed_via"])
 
     # Then nothing is written: a line-level substitution would write a Python
     # repr and strand existing block items, turning a note we cannot parse into
@@ -601,7 +601,7 @@ def test_apply_updates_leaves_unparseable_frontmatter_alone(tmp_path):
     assert path.read_text(encoding="utf-8") == original
 
 
-@pytest.mark.parametrize("updates", [["status"], ["format"]])
+@pytest.mark.parametrize("updates", [["status"], ["consumed_via"]])
 def test_apply_updates_skips_a_note_moved_since_the_shelf_was_scanned(
     tmp_path, updates
 ):
@@ -610,7 +610,7 @@ def test_apply_updates_skips_a_note_moved_since_the_shelf_was_scanned(
     book = ImportBook(
         candidate=BookCandidate(title="Dune", authors=["Frank Herbert"]),
         status="Read",
-        format=["Audiobook"],
+        consumed_via=["Audiobook"],
     )
 
     # When the update is applied
@@ -684,11 +684,11 @@ def test_apply_updates_writes_status_and_format_together(tmp_path, monkeypatch):
     book = ImportBook(
         candidate=BookCandidate(title="Dune", authors=["Frank Herbert"]),
         status="Read",
-        format=["Audiobook"],
+        consumed_via=["Audiobook"],
     )
 
     # When both are applied
-    applied = _apply_updates(path, book, ["status", "format"])
+    applied = _apply_updates(path, book, ["status", "consumed_via"])
 
     # Then they land in one write. Two writes meant a note that moved or became
     # unreadable between them kept its new status while the import reported it
@@ -697,22 +697,24 @@ def test_apply_updates_writes_status_and_format_together(tmp_path, monkeypatch):
     assert writes == ["rewrite"]
     frontmatter = read_frontmatter(path)
     assert frontmatter["status"] == "Read"
-    assert frontmatter["format"] == ["Audiobook"]
+    assert frontmatter["consumed_via"] == ["Audiobook"]
 
 
-@pytest.mark.parametrize("updates", [["status"], ["format"], ["status", "format"]])
+@pytest.mark.parametrize(
+    "updates", [["status"], ["consumed_via"], ["status", "consumed_via"]]
+)
 def test_apply_updates_skips_a_note_that_is_not_utf8(tmp_path, updates):
     # Given a note the import matched, saved as Latin-1
     path = tmp_path / "Dune - Frank Herbert.md"
     path.write_bytes(
         "---\ntitle: Dune\nauthors:\n  - Frank Herbert\nstatus: To Read\n"
-        "format: null\n---\n\nSøren says hello.\n".encode("latin-1")
+        "consumed_via: null\n---\n\nSøren says hello.\n".encode("latin-1")
     )
     before = path.read_bytes()
     book = ImportBook(
         candidate=BookCandidate(title="Dune", authors=["Frank Herbert"]),
         status="Read",
-        format=["Audiobook"],
+        consumed_via=["Audiobook"],
     )
 
     # When its updates are applied

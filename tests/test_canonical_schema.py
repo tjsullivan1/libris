@@ -24,20 +24,20 @@ from libris.markdown import (
     rename_book_file,
     update_book_status,
 )
-from libris.note_format import InvalidFieldValue, read_formats
+from libris.note_format import InvalidFieldValue, read_consumed_via
 
 # The exact key set present on all 3,137 notes in the vault.
 CANONICAL_FRONTMATTER = {
     "title": None,
     "authors": None,
     "isbn": None,
-    "page_count": None,
-    "date_published": None,
+    "pages": None,
+    "published_on": None,
     "google_books_id": "",
-    "cover_thumbnail": None,
-    "genres": [],
+    "cover": None,
+    "categories": [],
     "tags": "Book",
-    "format": None,
+    "consumed_via": None,
     "status": "To Read",
     "rating": None,
     "referred_by": None,
@@ -175,8 +175,8 @@ def test_already_enriched_note_is_not_re_enriched():
         **CANONICAL_FRONTMATTER,
         "title": "Dune",
         "authors": ["Frank Herbert"],
-        "cover_thumbnail": "http://books.google.com/books/content?id=abc",
-        "date_published": "1965-08-01",
+        "cover": "http://books.google.com/books/content?id=abc",
+        "published_on": "1965-08-01",
     }
 
     # When it is checked for enrichment
@@ -193,11 +193,11 @@ def test_created_notes_use_the_canonical_field_names(vault):
         title="Dune",
         authors=["Frank Herbert"],
         isbn="9780441013593",
-        page_count=412,
-        published_date="1965-08-01",
+        pages=412,
+        published_on="1965-08-01",
         google_books_id="dune1",
-        thumbnail="http://books.google.com/books/content?id=dune1",
-        genres=["Science Fiction"],
+        cover="http://books.google.com/books/content?id=dune1",
+        categories=["Science Fiction"],
         description="A novel about a desert planet.",
     )
 
@@ -209,8 +209,8 @@ def test_created_notes_use_the_canonical_field_names(vault):
     # Currently writes author/published_date/thumbnail, so newly created notes disagree
     # with all 3,137 existing ones. This is the root cause of the five failures above.
     assert "authors:" in content
-    assert "date_published:" in content
-    assert "cover_thumbnail:" in content
+    assert "published_on:" in content
+    assert "cover:" in content
 
 
 def test_an_author_written_as_a_wikilink_reads_as_a_plain_name(vault):
@@ -359,11 +359,13 @@ def test_updating_to_a_known_status_is_allowed(tmp_path):
 
 def test_format_is_normalised_rather_than_taken_as_given(tmp_path):
     # Given a bare string, as `libris add -f` used to write
-    path = create_book_note(_candidate(), tmp_path, overrides={"format": "Audiobook"})
+    path = create_book_note(
+        _candidate(), tmp_path, overrides={"consumed_via": "Audiobook"}
+    )
 
     # Then it is stored as the list the Library defines (#69, ADR 0017). This
     # test used to assert the opposite, pinning the gap until it was closed.
-    assert read_frontmatter(path)["format"] == ["Audiobook"]
+    assert read_frontmatter(path)["consumed_via"] == ["Audiobook"]
 
 
 # --- format is a list from a closed vocabulary (#69, ADR 0017) ---
@@ -392,7 +394,7 @@ def test_every_shape_the_vault_holds_reads_as_a_list(raw, expected):
     # Given each shape measured in the vault
     # When it is read
     # Then it becomes the list of formats it meant
-    assert read_formats(raw) == expected
+    assert read_consumed_via(raw) == expected
 
 
 def test_a_multi_format_note_keeps_both(tmp_path):
@@ -400,11 +402,11 @@ def test_a_multi_format_note_keeps_both(tmp_path):
     path = create_book_note(
         BookCandidate(title="Changes", authors=["Jim Butcher"]),
         tmp_path,
-        overrides={"format": ["Physical", "Audiobook"]},
+        overrides={"consumed_via": ["Physical", "Audiobook"]},
     )
 
     # Then nothing is lost
-    assert read_frontmatter(path)["format"] == ["Physical", "Audiobook"]
+    assert read_frontmatter(path)["consumed_via"] == ["Physical", "Audiobook"]
 
 
 def test_a_bare_string_format_is_stored_as_a_list(tmp_path):
@@ -412,11 +414,11 @@ def test_a_bare_string_format_is_stored_as_a_list(tmp_path):
     path = create_book_note(
         BookCandidate(title="Dune", authors=["Frank Herbert"]),
         tmp_path,
-        overrides={"format": "Audiobook"},
+        overrides={"consumed_via": "Audiobook"},
     )
 
     # Then the note holds the shape the Library defines
-    assert read_frontmatter(path)["format"] == ["Audiobook"]
+    assert read_frontmatter(path)["consumed_via"] == ["Audiobook"]
 
 
 def test_a_lowercase_format_is_corrected(tmp_path):
@@ -424,11 +426,11 @@ def test_a_lowercase_format_is_corrected(tmp_path):
     path = create_book_note(
         BookCandidate(title="Dune", authors=["Frank Herbert"]),
         tmp_path,
-        overrides={"format": "audiobook"},
+        overrides={"consumed_via": "audiobook"},
     )
 
     # Then case is repaired rather than refused; it names a real format
-    assert read_frontmatter(path)["format"] == ["Audiobook"]
+    assert read_frontmatter(path)["consumed_via"] == ["Audiobook"]
 
 
 def test_a_format_outside_the_vocabulary_is_refused(tmp_path):
@@ -439,7 +441,7 @@ def test_a_format_outside_the_vocabulary_is_refused(tmp_path):
         create_book_note(
             BookCandidate(title="Dune", authors=["Frank Herbert"]),
             tmp_path,
-            overrides={"format": "Kindle"},
+            overrides={"consumed_via": "Kindle"},
         )
 
 
@@ -449,7 +451,7 @@ def test_one_bad_format_among_good_ones_is_refused(tmp_path):
         create_book_note(
             BookCandidate(title="Dune", authors=["Frank Herbert"]),
             tmp_path,
-            overrides={"format": ["Physical", "Kindle"]},
+            overrides={"consumed_via": ["Physical", "Kindle"]},
         )
 
     # Then the message names the offending value, not the whole list
@@ -463,9 +465,10 @@ def test_cleanup_repairs_a_format_obsidian_could_have_written(tmp_path):
     )
     text = path.read_text(encoding="utf-8")
     # The fixture edits the note as Libris spells it; a new spelling must fail here.
-    assert "\nformat:\n" in text
+    assert "\nconsumed_via:\n" in text
     path.write_text(
-        text.replace("\nformat:\n", "\nformat: audiobook\n"), encoding="utf-8"
+        text.replace("\nconsumed_via:\n", "\nconsumed_via: audiobook\n"),
+        encoding="utf-8",
     )
 
     # When cleanup runs
@@ -474,7 +477,7 @@ def test_cleanup_repairs_a_format_obsidian_could_have_written(tmp_path):
     # Then shape and case are repaired, because Obsidian is a writer Libris
     # cannot guard and this is where notes are actually edited (ADR 0017)
     assert updated is True
-    assert data["format"] == ["Audiobook"]
+    assert data["consumed_via"] == ["Audiobook"]
 
 
 def test_cleanup_leaves_a_conforming_format_alone(tmp_path):
@@ -482,14 +485,14 @@ def test_cleanup_leaves_a_conforming_format_alone(tmp_path):
     path = create_book_note(
         BookCandidate(title="Dune", authors=["Frank Herbert"]),
         tmp_path,
-        overrides={"format": ["Physical"]},
+        overrides={"consumed_via": ["Physical"]},
     )
 
     # When cleanup runs
     _, data = ensure_frontmatter_fields(path)
 
     # Then it is unchanged
-    assert data["format"] == ["Physical"]
+    assert data["consumed_via"] == ["Physical"]
 
 
 def test_cleanup_turns_an_empty_format_list_into_unset(tmp_path):
@@ -499,14 +502,16 @@ def test_cleanup_turns_an_empty_format_list_into_unset(tmp_path):
     )
     text = path.read_text(encoding="utf-8")
     # The fixture edits the note as Libris spells it; a new spelling must fail here.
-    assert "\nformat:\n" in text
-    path.write_text(text.replace("\nformat:\n", "\nformat: []\n"), encoding="utf-8")
+    assert "\nconsumed_via:\n" in text
+    path.write_text(
+        text.replace("\nconsumed_via:\n", "\nconsumed_via: []\n"), encoding="utf-8"
+    )
 
     # When cleanup runs
     _, data = ensure_frontmatter_fields(path)
 
     # Then it is unset: an empty list and no value say the same thing
-    assert data["format"] is None
+    assert data["consumed_via"] is None
 
 
 def test_cleanup_dry_run_reports_without_writing(tmp_path):
@@ -516,9 +521,10 @@ def test_cleanup_dry_run_reports_without_writing(tmp_path):
     )
     text = path.read_text(encoding="utf-8")
     # The fixture edits the note as Libris spells it; a new spelling must fail here.
-    assert "\nformat:\n" in text
+    assert "\nconsumed_via:\n" in text
     path.write_text(
-        text.replace("\nformat:\n", "\nformat: audiobook\n"), encoding="utf-8"
+        text.replace("\nconsumed_via:\n", "\nconsumed_via: audiobook\n"),
+        encoding="utf-8",
     )
     before = path.read_text(encoding="utf-8")
 
@@ -527,7 +533,7 @@ def test_cleanup_dry_run_reports_without_writing(tmp_path):
 
     # Then it reports the repair it would make
     assert updated is True
-    assert data["format"] == ["Audiobook"]
+    assert data["consumed_via"] == ["Audiobook"]
 
     # And the note on disk is untouched, so 1,341 of these can be previewed
     # before any of them is rewritten
@@ -548,11 +554,11 @@ def test_a_list_is_refused_for_a_single_valued_field(tmp_path):
 def test_a_list_is_still_accepted_for_format(tmp_path):
     # Given the one field that does hold several values
     path = create_book_note(
-        _candidate(), tmp_path, overrides={"format": ["Physical", "Audiobook"]}
+        _candidate(), tmp_path, overrides={"consumed_via": ["Physical", "Audiobook"]}
     )
 
     # Then it is written
-    assert read_frontmatter(path)["format"] == ["Physical", "Audiobook"]
+    assert read_frontmatter(path)["consumed_via"] == ["Physical", "Audiobook"]
 
 
 # --- the frontmatter parser (#94) ------------------------------------------
@@ -570,17 +576,17 @@ authors:
   - "[[An Author]]"
   - Another Author
 isbn: 9780000000001
-page_count: 321
-date_published: 2019-04-01
+pages: 321
+published_on: 2019-04-01
 date_added: 2026-09-04
 date_started: 2026-09-01
 date_finished:
 status: Reading
 rating: 4
-format:
+consumed_via:
   - Audiobook
 tags: Book
-genres: null
+categories: null
 referred_by: "A friend: with a colon"
 """
 
@@ -630,7 +636,7 @@ def test_a_date_field_reads_as_the_text_it_spells(monkeypatch, libyaml):
     text = (
         "date_added: 2020-05-05\n"
         "date_finished: '2020-05-06'\n"
-        "date_published: '1994'\n"
+        "published_on: '1994'\n"
         "date_modified: 2026-08-01T10:00:00\n"
     )
 
@@ -641,7 +647,7 @@ def test_a_date_field_reads_as_the_text_it_spells(monkeypatch, libyaml):
     assert frontmatter == {
         "date_added": "2020-05-05",
         "date_finished": "2020-05-06",
-        "date_published": "1994",
+        "published_on": "1994",
         "date_modified": "2026-08-01T10:00:00",
     }
     assert all(type(value) is str for value in frontmatter.values())
@@ -651,7 +657,7 @@ def test_rewriting_frontmatter_leaves_an_unquoted_date_as_it_was():
     # Given frontmatter spelled the way almost every note on the Shelf is
     from libris.note_format import dump_frontmatter_yaml, parse_frontmatter_yaml
 
-    text = 'title: Dune\ndate_added: 2020-05-05\ndate_published: "1965"\n'
+    text = 'title: Dune\ndate_added: 2020-05-05\npublished_on: "1965"\n'
 
     # When it is read and written back unchanged
     written = dump_frontmatter_yaml(parse_frontmatter_yaml(text))
@@ -667,7 +673,7 @@ def test_a_stamped_date_is_written_as_the_shelf_writes_one(tmp_path):
         title="Dune",
         authors=["Frank Herbert"],
         isbn="9780441013593",
-        published_date="1965",
+        published_on="1965",
     )
 
     # When it is written
@@ -678,7 +684,7 @@ def test_a_stamped_date_is_written_as_the_shelf_writes_one(tmp_path):
     # YAML would read it as a number.
     content = path.read_text(encoding="utf-8")
     assert f"date_added: {date.today().isoformat()}\n" in content
-    assert 'date_published: "1965"\n' in content
+    assert 'published_on: "1965"\n' in content
     assert read_frontmatter(path)["date_added"] == date.today().isoformat()
 
 
@@ -696,15 +702,15 @@ OBSIDIAN_NOTE = (
     "  - Emily Chang\n"
     '  - "#1 Co-Author"\n'
     'isbn: "0786937521"\n'
-    "page_count: 497\n"
-    "date_published: 2011-10-04\n"
+    "pages: 497\n"
+    "published_on: 2011-10-04\n"
     'google_books_id: ""\n'
-    "genres: []\n"
-    "series:\n"
+    "categories: []\n"
+    "franchise:\n"
     "status: Read\n"
     "priority:\n"
     "rating:\n"
-    "format:\n"
+    "consumed_via:\n"
     "  - Audiobook\n"
     "tags: Book\n"
     "date_added: 2026-05-07\n"

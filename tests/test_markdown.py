@@ -33,11 +33,11 @@ def test_create_book_note(tmp_path):
         title="Test Book",
         authors=["Author One"],
         isbn="1234567890",
-        page_count=100,
-        published_date="2023",
+        pages=100,
+        published_on="2023",
         google_books_id="xyz",
-        thumbnail="http://example.com/thumb.jpg",
-        genres=["Test"],
+        cover="http://example.com/thumb.jpg",
+        categories=["Test"],
         description="A test description",
     )
 
@@ -197,17 +197,17 @@ def test_create_book_note_with_overrides(tmp_path):
         title="Override Book",
         authors=["Author Two"],
         isbn="0987654321",
-        page_count=200,
-        published_date="2024",
+        pages=200,
+        published_on="2024",
         google_books_id="abc",
-        thumbnail=None,
-        genres=["Fiction"],
+        cover=None,
+        categories=["Fiction"],
         description=None,
     )
 
     # Given overrides for format, rating, and referred_by
     overrides = {
-        "format": "Audiobook",
+        "consumed_via": "Audiobook",
         "rating": 4,
         "referred_by": "A Friend",
     }
@@ -217,7 +217,7 @@ def test_create_book_note_with_overrides(tmp_path):
 
     # Then the overrides appear in frontmatter
     content = file_path.read_text()
-    assert "format:\n  - Audiobook" in content
+    assert "consumed_via:\n  - Audiobook" in content
     assert "rating: 4" in content
     assert "referred_by: A Friend" in content
 
@@ -228,11 +228,11 @@ def test_create_book_note_overrides_status(tmp_path):
         title="Status Book",
         authors=["Author Three"],
         isbn="1111111111",
-        page_count=150,
-        published_date="2025",
+        pages=150,
+        published_on="2025",
         google_books_id="def",
-        thumbnail=None,
-        genres=[],
+        cover=None,
+        categories=[],
         description=None,
     )
 
@@ -255,11 +255,11 @@ def test_create_book_note_invalid_override_raises(tmp_path):
         title="Bad Override",
         authors=["Author Four"],
         isbn="2222222222",
-        page_count=50,
-        published_date="2020",
+        pages=50,
+        published_on="2020",
         google_books_id="ghi",
-        thumbnail=None,
-        genres=[],
+        cover=None,
+        categories=[],
         description=None,
     )
 
@@ -625,7 +625,7 @@ Some existing notes here.
 
     content = file_path.read_text()
     assert "tags: Book" in content
-    assert "\nformat:\n" in content
+    assert "\nconsumed_via:\n" in content
     assert "date_added:" in content
     assert "status: Finished" in content
     assert "Some existing notes here." in content
@@ -752,7 +752,7 @@ Rating out of 5: 4
     assert "Type Read" not in content
     assert "Rating out of 5" not in content
     # Values should be migrated to canonical fields
-    assert "format:" in content
+    assert "consumed_via:" in content
     assert "Audiobook" in content
     assert "rating: 4" in content
 
@@ -764,7 +764,7 @@ title: Both Book
 status: read
 Type Read:
 - Physical
-format: Audiobook
+consumed_via: Audiobook
 Rating out of 5: 2
 rating: 5
 ---
@@ -780,7 +780,7 @@ rating: 5
     assert "Type Read" not in content
     assert "Rating out of 5" not in content
     # Existing canonical values should be preserved (not overwritten)
-    assert "format:\n  - Audiobook" in content
+    assert "consumed_via:\n  - Audiobook" in content
     assert "rating: 5" in content
 
 
@@ -807,11 +807,11 @@ def test_update_frontmatter_from_book_fills_nulls(tmp_path):
         title="Real Title",
         authors=["Author A"],
         isbn="1234567890",
-        page_count=200,
-        published_date="2023",
+        pages=200,
+        published_on="2023",
         google_books_id="gid123",
-        thumbnail="http://example.com/thumb.jpg",
-        genres=["Fiction"],
+        cover="http://example.com/thumb.jpg",
+        categories=["Fiction"],
         description="A description",
     )
 
@@ -838,11 +838,11 @@ def test_update_frontmatter_from_book_skips_existing_description(tmp_path):
         title="Title",
         authors=["A"],
         isbn=None,
-        page_count=None,
-        published_date=None,
+        pages=None,
+        published_on=None,
         google_books_id=None,
-        thumbnail=None,
-        genres=[],
+        cover=None,
+        categories=[],
         description="New desc",
     )
 
@@ -861,11 +861,11 @@ def test_update_frontmatter_from_book_adds_title_heading_when_missing(tmp_path):
         title="Test Book",
         authors=["Author"],
         isbn="123",
-        page_count=100,
-        published_date="2024",
+        pages=100,
+        published_on="2024",
         google_books_id="gid",
-        thumbnail=None,
-        genres=[],
+        cover=None,
+        categories=[],
         description=None,
     )
 
@@ -879,19 +879,19 @@ def test_update_frontmatter_from_book_does_not_overwrite(tmp_path):
     f = tmp_path / "book.md"
     f.write_text(
         "---\ntitle: My Title\nauthors:\n- Original\nisbn: '999'\n"
-        "page_count: 50\ndate_published: '2019'\ngoogle_books_id: existing\n"
-        "cover_thumbnail: http://old.jpg\ngenres:\n- Nonfiction\n---\n"
+        "pages: 50\npublished_on: '2019'\ngoogle_books_id: existing\n"
+        "cover: http://old.jpg\ncategories:\n- Nonfiction\n---\n"
     )
 
     book = BookCandidate(
         title="Other Title",
         authors=["Author B"],
         isbn="111",
-        page_count=100,
-        published_date="2020",
+        pages=100,
+        published_on="2020",
         google_books_id="other_id",
-        thumbnail=None,
-        genres=[],
+        cover=None,
+        categories=[],
         description=None,
     )
 
@@ -1089,9 +1089,9 @@ def test_ensure_frontmatter_no_update_when_title_already_standard(tmp_path):
     file_path.write_text(
         "---\nlibris_id: 01JQ8Z3K7M4X2VB9WCN5PDRT6E\n"
         "title: The Great Gatsby\nauthors:\n- F. Scott Fitzgerald\nisbn: '123'\n"
-        "page_count: 200\ndate_published: '1925'\ngoogle_books_id: abc\n"
-        "cover_thumbnail: null\ngenres: null\nseries: null\n"
-        "status: To Read\npriority: null\nrating: null\nformat: null\n"
+        "pages: 200\npublished_on: '1925'\ngoogle_books_id: abc\n"
+        "cover: null\ncategories: null\nfranchise: null\n"
+        "status: To Read\npriority: null\nrating: null\nconsumed_via: null\n"
         "tags: Book\nreferred_by: null\n"
         "date_added: null\ndate_started: null\ndate_finished: null\n---\n"
     )

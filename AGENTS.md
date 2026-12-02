@@ -95,7 +95,7 @@ uv tool install ".[sync]" --force --no-cache   # refresh the global command, kee
   - `test: add coverage for retry logic`
   - `refactor: extract frontmatter parsing`
   - `chore: bump httpx dependency`
-- **PRs:** Reference the GitHub Issue (e.g., `Closes #9`). Ask the user before creating a PR.
+- **PRs:** Reference the GitHub Issue (e.g., `Closes #9`). Open the PR when the work is done, without asking first, and point the user at its description to review. Merging stays theirs.
 
 ## Python Conventions
 

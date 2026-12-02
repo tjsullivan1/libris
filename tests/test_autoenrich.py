@@ -12,11 +12,11 @@ def _make_book(**overrides):
         title="The Great Gatsby",
         authors=["F. Scott Fitzgerald"],
         isbn="9780743273565",
-        page_count=180,
-        published_date="1925-04-10",
+        pages=180,
+        published_on="1925-04-10",
         google_books_id="gatsby1",
-        thumbnail="http://img.example.com/gatsby.jpg",
-        genres=["Classic"],
+        cover="http://img.example.com/gatsby.jpg",
+        categories=["Classic"],
         description="A novel about the American dream.",
     )
     defaults.update(overrides)
@@ -28,13 +28,13 @@ def _write_book(vault, name, fm_overrides=None):
         "title": "The Great Gatsby",
         "authors": ["F. Scott Fitzgerald"],
         "isbn": None,
-        "page_count": None,
-        "date_published": None,
+        "pages": None,
+        "published_on": None,
         "google_books_id": None,
-        "cover_thumbnail": None,
-        "genres": None,
+        "cover": None,
+        "categories": None,
         "tags": "Book",
-        "format": None,
+        "consumed_via": None,
         "status": "To Read",
         "rating": None,
         "referred_by": None,
@@ -138,9 +138,9 @@ def test_autoenrich_prefers_most_complete_edition(tmp_path, monkeypatch):
         authors=["Frank Herbert"],
         google_books_id="dune_sparse",
         isbn=None,
-        page_count=None,
-        thumbnail=None,
-        genres=[],
+        pages=None,
+        cover=None,
+        categories=[],
         description=None,
     )
     complete = _make_book(
@@ -148,9 +148,9 @@ def test_autoenrich_prefers_most_complete_edition(tmp_path, monkeypatch):
         authors=["Frank Herbert"],
         google_books_id="dune_complete",
         isbn="9780441013593",
-        page_count=412,
-        thumbnail="http://img.example.com/dune.jpg",
-        genres=["Science Fiction"],
+        pages=412,
+        cover="http://img.example.com/dune.jpg",
+        categories=["Science Fiction"],
         description="A science fiction masterpiece.",
     )
 
@@ -301,11 +301,11 @@ def test_autoenrich_skips_complete_books(tmp_path, monkeypatch):
             "title": "Complete Book",
             "authors": ["Author"],
             "isbn": "123",
-            "page_count": 300,
-            "date_published": "2020",
+            "pages": 300,
+            "published_on": "2020",
             "google_books_id": "gid1",
-            "genres": ["Fiction"],
-            "cover_thumbnail": "http://img.example.com/thumb.jpg",
+            "categories": ["Fiction"],
+            "cover": "http://img.example.com/thumb.jpg",
         },
     )
 
@@ -322,7 +322,7 @@ def test_autoenrich_skips_complete_books(tmp_path, monkeypatch):
 
 
 def test_autoenrich_skips_book_with_google_id_but_missing_fields(tmp_path, monkeypatch):
-    """A book with google_books_id but missing thumbnail/genres should still be skipped."""
+    """A book with google_books_id but missing cover/categories should still be skipped."""
     vault = _setup_vault(tmp_path)
     _write_book(
         vault,
@@ -332,7 +332,7 @@ def test_autoenrich_skips_book_with_google_id_but_missing_fields(tmp_path, monke
             "authors": ["Author"],
             "google_books_id": "gid2",
             "isbn": None,
-            "cover_thumbnail": None,
+            "cover": None,
         },
     )
 
@@ -352,7 +352,7 @@ def test_autoenrich_skips_book_with_google_id_but_missing_fields(tmp_path, monke
 def test_autoenrich_skips_book_with_empty_google_id_but_thumbnail(
     tmp_path, monkeypatch
 ):
-    """A book with empty google_books_id but populated thumbnail should be skipped."""
+    """A book with empty google_books_id but populated cover should be skipped."""
     vault = _setup_vault(tmp_path)
     _write_book(
         vault,
@@ -362,9 +362,9 @@ def test_autoenrich_skips_book_with_empty_google_id_but_thumbnail(
             "authors": ["David McCullough"],
             "google_books_id": "",
             "isbn": None,
-            "cover_thumbnail": "http://books.google.com/books/content?id=yIIbAQAAMAAJ",
-            "date_published": "2007-10-02",
-            "page_count": 294,
+            "cover": "http://books.google.com/books/content?id=yIIbAQAAMAAJ",
+            "published_on": "2007-10-02",
+            "pages": 294,
         },
     )
 
@@ -377,7 +377,7 @@ def test_autoenrich_skips_book_with_empty_google_id_but_thumbnail(
     result = runner.invoke(app, ["autoenrich"])
     assert result.exit_code == 0
     assert len(search_called) == 0, (
-        "Should not re-enrich a book that has thumbnail/published_date"
+        "Should not re-enrich a book that has cover/published_on"
     )
 
 

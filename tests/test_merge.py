@@ -123,7 +123,7 @@ class TestMergeTwoBooks:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=None,
+            pages=None,
             description=None,
         )
         path2 = _write_book(
@@ -132,14 +132,14 @@ class TestMergeTwoBooks:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
             description=None,
         )
 
         merged_fm, _, conflicts = merge_two_books(path1, path2)
 
         assert len(conflicts) == 0
-        assert merged_fm["page_count"] == 300
+        assert merged_fm["pages"] == 300
 
     def test_metadata_conflict_different_authors(self, tmp_path):
         """Different non-null author lists should be unioned, not contested.
@@ -180,7 +180,7 @@ class TestMergeTwoBooks:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
             rating=5,
         )
         path2 = _write_book(
@@ -189,13 +189,13 @@ class TestMergeTwoBooks:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=250,
+            pages=250,
             rating=3,
         )
 
         merged_fm, _, conflicts = merge_two_books(path1, path2)
 
-        # page_count conflict should be detected
+        # pages conflict should be detected
         conflict_fields = [c.field for c in conflicts]
         assert "rating" in conflict_fields
 
@@ -207,7 +207,7 @@ class TestMergeTwoBooks:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
             rating=5,
         )
         path2 = _write_book(
@@ -216,7 +216,7 @@ class TestMergeTwoBooks:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=250,
+            pages=250,
             rating=3,
         )
 
@@ -235,7 +235,7 @@ class TestMergeTwoBooks:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
             rating=5,
         )
         path2 = _write_book(
@@ -244,7 +244,7 @@ class TestMergeTwoBooks:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=250,
+            pages=250,
             rating=3,
         )
 
@@ -351,7 +351,7 @@ class TestCheckAutoMerge:
             title="Book A",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
         )
         path2 = _write_book(
             tmp_path,
@@ -359,7 +359,7 @@ class TestCheckAutoMerge:
             title="Book B",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
         )
 
         can_merge, reason, merge_result = check_auto_merge(path1, path2)
@@ -405,7 +405,7 @@ class TestCheckAutoMerge:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
             rating=5,
         )
         path2 = _write_book(
@@ -414,7 +414,7 @@ class TestCheckAutoMerge:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=250,
+            pages=250,
             rating=3,
         )
 
@@ -445,8 +445,8 @@ class TestGetPrimaryBook:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
-            genres=["Fiction"],
+            pages=300,
+            categories=["Fiction"],
             rating=5,
         )
         path2 = _write_book(
@@ -610,7 +610,7 @@ class TestMergeEdgeCases:
             isbn="123",
             google_books_id="gb1",
             status="To Read",
-            page_count=300,
+            pages=300,
         )
         path2 = _write_book(
             tmp_path,
@@ -627,20 +627,20 @@ class TestMergeEdgeCases:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            genres=["Fiction"],
+            categories=["Fiction"],
         )
 
         # Merge B into A
         fm1, body1, conflicts1 = merge_two_books(path1, path2)
         assert fm1["status"] == "Read"  # Read wins
-        assert fm1["page_count"] == 300  # From A
+        assert fm1["pages"] == 300  # From A
         assert fm1["rating"] == 5  # From B
 
         write_merged_book(path1, fm1, body1)
 
         # Merge C into updated A
         fm2, body2, conflicts2 = merge_two_books(path1, path3)
-        assert fm2["genres"] == ["Fiction"]  # From C
+        assert fm2["categories"] == ["Fiction"]  # From C
 
     def test_merge_empty_primary_body_with_secondary_notes(self, tmp_path):
         """Secondary notes should be preserved when primary body is empty."""
@@ -696,9 +696,9 @@ class TestMergeEdgeCases:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
             rating=4,
-            genres=["Fiction"],
+            categories=["Fiction"],
         )
 
         primary = get_primary_book(path1, path2)
@@ -739,7 +739,7 @@ class TestMergeCLI:
             isbn="123",
             google_books_id="gb1",
             status="To Read",
-            page_count=300,
+            pages=300,
         )
         _write_book(
             vault,
@@ -774,7 +774,7 @@ class TestMergeCLI:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=300,
+            pages=300,
             rating=5,
         )
         _write_book(
@@ -783,7 +783,7 @@ class TestMergeCLI:
             title="Book",
             isbn="123",
             google_books_id="gb1",
-            page_count=250,
+            pages=250,
             rating=3,
         )
         set_config("vault_path", str(vault))
@@ -986,27 +986,29 @@ def test_merging_unions_author_lists(tmp_path):
 
 def test_merging_unions_formats(tmp_path):
     # Given the same Book held on paper in one note and as audio in the other
-    primary = _write_book(tmp_path, "A.md", title="Changes", format=["Physical"])
-    secondary = _write_book(tmp_path, "B.md", title="Changes", format=["Audiobook"])
+    primary = _write_book(tmp_path, "A.md", title="Changes", consumed_via=["Physical"])
+    secondary = _write_book(
+        tmp_path, "B.md", title="Changes", consumed_via=["Audiobook"]
+    )
 
     # When they are merged
     merged_fm, _, conflicts = merge_two_books(primary, secondary, allow_conflicts=True)
 
     # Then the reader still owns it in both media
-    assert merged_fm["format"] == ["Physical", "Audiobook"]
-    assert not [c for c in conflicts if c.field == "format"]
+    assert merged_fm["consumed_via"] == ["Physical", "Audiobook"]
+    assert not [c for c in conflicts if c.field == "consumed_via"]
 
 
 def test_merging_does_not_duplicate_a_shared_value(tmp_path):
     # Given both notes recording the same format
-    primary = _write_book(tmp_path, "A.md", title="Dune", format=["Audiobook"])
-    secondary = _write_book(tmp_path, "B.md", title="Dune", format=["Audiobook"])
+    primary = _write_book(tmp_path, "A.md", title="Dune", consumed_via=["Audiobook"])
+    secondary = _write_book(tmp_path, "B.md", title="Dune", consumed_via=["Audiobook"])
 
     # When they are merged
     merged_fm, _, _ = merge_two_books(primary, secondary, allow_conflicts=True)
 
     # Then it appears once
-    assert merged_fm["format"] == ["Audiobook"]
+    assert merged_fm["consumed_via"] == ["Audiobook"]
 
 
 def test_merging_unions_a_bare_string_with_a_list(tmp_path):
@@ -1023,14 +1025,16 @@ def test_merging_unions_a_bare_string_with_a_list(tmp_path):
 
 def test_merging_still_unions_genres(tmp_path):
     # Given the field that already worked, so the fix does not regress it
-    primary = _write_book(tmp_path, "A.md", title="Dune", genres=["Science Fiction"])
-    secondary = _write_book(tmp_path, "B.md", title="Dune", genres=["Classics"])
+    primary = _write_book(
+        tmp_path, "A.md", title="Dune", categories=["Science Fiction"]
+    )
+    secondary = _write_book(tmp_path, "B.md", title="Dune", categories=["Classics"])
 
     # When they are merged
     merged_fm, _, _ = merge_two_books(primary, secondary, allow_conflicts=True)
 
     # Then both are kept
-    assert merged_fm["genres"] == ["Science Fiction", "Classics"]
+    assert merged_fm["categories"] == ["Science Fiction", "Classics"]
 
 
 def test_a_reader_field_still_conflicts(tmp_path):
@@ -1161,16 +1165,20 @@ def test_whitespace_is_collapsed_on_write(tmp_path):
 
 
 def test_genres_still_dedupe_on_the_exact_string(tmp_path):
-    # Given case drift in genres, which is a vocabulary question and not a
+    # Given case drift in categories, which is a vocabulary question and not a
     # merge one
-    primary = _write_book(tmp_path, "A.md", title="Dune", genres=["Science Fiction"])
-    secondary = _write_book(tmp_path, "B.md", title="Dune", genres=["science fiction"])
+    primary = _write_book(
+        tmp_path, "A.md", title="Dune", categories=["Science Fiction"]
+    )
+    secondary = _write_book(
+        tmp_path, "B.md", title="Dune", categories=["science fiction"]
+    )
 
     # When they are merged
     merged_fm, _, _ = merge_two_books(primary, secondary, allow_conflicts=True)
 
     # Then both are kept; merging does not quietly pick a spelling
-    assert merged_fm["genres"] == ["Science Fiction", "science fiction"]
+    assert merged_fm["categories"] == ["Science Fiction", "science fiction"]
 
 
 def test_a_primary_edited_since_the_merge_read_it_is_not_overwritten(tmp_path):

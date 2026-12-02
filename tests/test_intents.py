@@ -506,8 +506,8 @@ _MISTBORN = {"title": "Mistborn", "authors": ["Brandon Sanderson"]}
         ("candidate", {"title": "Mistborn", "authors": "Brandon Sanderson"}),
         ("candidate", {**_MISTBORN, "google_books_id": {"id": "mist-1"}}),
         ("candidate", {**_MISTBORN, "description": 42}),
-        ("candidate", {**_MISTBORN, "page_count": "541"}),
-        ("candidate", {**_MISTBORN, "genres": ["Fantasy", None]}),
+        ("candidate", {**_MISTBORN, "pages": "541"}),
+        ("candidate", {**_MISTBORN, "categories": ["Fantasy", None]}),
         ("fields", ["status", "Read"]),
     ],
     ids=[
@@ -573,7 +573,9 @@ def test_a_note_written_but_not_read_back_leaves_its_intent_waiting(
 
 def test_an_empty_field_is_not_recorded_so_absorbing_cannot_reject_it(tmp_path):
     # Given an add queued with an empty format beside a status
-    intents, intent_id = _queued(tmp_path, fields={"format": [], "status": "Reading"})
+    intents, intent_id = _queued(
+        tmp_path, fields={"consumed_via": [], "status": "Reading"}
+    )
     assert intents.items[intent_id]["fields"] == {"status": "Reading"}
 
     # When the Book reaches the Shelf before sync, which then absorbs the add
@@ -591,12 +593,12 @@ def test_a_remote_add_naming_a_field_absorbing_could_not_set_is_refused(tmp_path
     intents = FakeContainer()
 
     # When an add arrives setting a field that is not the reader's
-    with pytest.raises(ValueError, match="series"):
+    with pytest.raises(ValueError, match="franchise"):
         service.queue_add(
             ReplicaStore.from_shelf(tmp_path),
             IntentQueue(intents),
             MISTBORN,
-            {"series": "Mistborn"},
+            {"franchise": "Mistborn"},
         )
 
     # Then nothing is queued
@@ -646,7 +648,7 @@ def test_a_remote_update_is_queued_with_only_the_fields_it_changes(tmp_path):
 
 @pytest.mark.parametrize(
     "fields",
-    [{"status": "Finished"}, {"status": ""}, {"series": "Mistborn"}],
+    [{"status": "Finished"}, {"status": ""}, {"franchise": "Mistborn"}],
     ids=["illegal value", "empty value", "not the reader's field"],
 )
 def test_a_remote_update_the_library_would_refuse_is_refused_not_queued(
