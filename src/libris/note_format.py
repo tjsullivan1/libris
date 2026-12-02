@@ -10,6 +10,7 @@ See ADR 0005, ADR 0009, ADR 0011 and ADR 0012.
 """
 
 import re
+from collections.abc import Sequence
 from datetime import date, datetime, time, timezone
 from typing import Any
 
@@ -308,13 +309,138 @@ _DESCRIPTION_HEADING = re.compile(r"^#{1,6}[ \t]*Description[ \t]*$", re.MULTILI
 _CALLOUT_HEADING = re.compile(
     r"^>[ \t]*\[!abstract\]-?[ \t]*Description[ \t]*$", re.MULTILINE
 )
-# The heading over the reader's own writing. Named once: two repair paths each
-# spelled it, and the body layout is about to change under them (ADR 0038).
-READER_SECTION = "Notes"
+# The heading over the reader's own writing, the role `## Notes` had before the
+# Shelf took OSK's layout (ADR 0038). Named once, here, with the rest of it.
+READER_SECTION = "Key ideas"
 READER_HEADING = f"## {READER_SECTION}"
+# The reader's section in the layout before ADR 0038, still on notes the
+# migration has not reached.
+_LEGACY_READER_SECTION = "Notes"
 
-_NOTES_HEADING = re.compile(rf"^#{{1,6}}[ \t]*{READER_SECTION}[ \t]*$", re.MULTILINE)
+# OSK's Book Note body, below the H1 (ADR 0038). Libris owns the H1 and the
+# description callout; every other section is the reader's once it exists.
+DESCRIPTION_HEADING = "## Description"
+_AUTHOR_LINE_PREFIX = "- Author(s):"
+_EMPTY_LINK_LINE = "- Link:"
+# A live query, evaluated when read. Never OSK's `QueryToSerialize` comment: the
+# dataview-serializer plugin expands that by writing into the file, so every
+# note would change whenever it ran and the Shelf would never settle (ADR 0015).
+QUOTES_SECTION = (
+    "## Quotes\n```dataview\nLIST FROM #type/quote AND [[]] SORT file.name ASC\n```"
+)
+_EMPTY_LIST_SECTIONS = ("## References\n-", "## Related\n-")
+
+# The heading over the reader's section, and only that one: a `### Key ideas`
+# or a later `## Notes` the reader wrote is theirs. The legacy heading is
+# matched at any level, as the linter corrupted it to `# Notes` (ADR 0012).
+_READER_WRAPPER = re.compile(rf"^##[ \t]*{READER_SECTION}[ \t]*(?:\n|\Z)", re.MULTILINE)
+_LEGACY_READER_WRAPPER = re.compile(
+    rf"^#{{1,6}}[ \t]*{_LEGACY_READER_SECTION}[ \t]*(?:\n|\Z)", re.MULTILINE
+)
+# The Author(s) line, and an empty Link line, that open OSK's layout below its
+# H1. Only there: an Author(s) line the reader wrote further down is theirs.
+_OPENING_METADATA = re.compile(
+    r"\A[ \t\n]*- Author\(s\):[^\n]*(?:\n|\Z)(?:- Link:[ \t]*(?:\n|\Z))?(?:[ \t]*\n)*"
+)
+_BARE_DESCRIPTION_HEADING = re.compile(r"^##[ \t]+Description[ \t]*$", re.MULTILINE)
+_FIRST_SECTION = re.compile(r"^##[ \t]+\S", re.MULTILINE)
+# The parts of OSK's layout that hold nothing of the reader's: Libris writes
+# them, or they are still empty. Each is taken with the blank lines after it.
+# A section is scaffolding only when the scaffold is all it holds - up to the
+# next heading at its own level or above, or the end - so a References list
+# with an entry or a `### Articles` of its own, Quotes the reader added under
+# the query, or a Link they filled in, are theirs and stay.
+_SCAFFOLD = [
+    re.compile(
+        rf"^{re.escape(piece)}[ \t]*(?:\n[ \t]*)*(?:\n(?=#{{1,2}}[ \t])|\Z)",
+        re.MULTILINE,
+    )
+    for piece in (DESCRIPTION_HEADING, QUOTES_SECTION, *_EMPTY_LIST_SECTIONS)
+]
 _H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+# The line that opens or closes a fenced code block: three or more backticks or
+# tildes, indented at most three spaces.
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _fenced_lines(lines: list[str]) -> set[int]:
+    """Which lines sit inside a fenced code block, its fences included.
+
+    A heading or callout inside a reader's code example is text, not structure,
+    and every search of a body for its layout must look past it.
+
+    Args:
+        lines: The body's lines.
+
+    Returns:
+        The indices of every line inside a fence. An unclosed fence runs to
+        the end, as Markdown renders it.
+    """
+    fenced: set[int] = set()
+    opening: str | None = None
+    for index, line in enumerate(lines):
+        match = _FENCE.match(line)
+        if opening is None:
+            if match:
+                opening = match.group(1)
+                fenced.add(index)
+            continue
+        fenced.add(index)
+        if (
+            match
+            and match.group(1)[0] == opening[0]
+            and len(match.group(1)) >= len(opening)
+            and not line.strip().strip(opening[0])
+        ):
+            opening = None
+    return fenced
+
+
+def _search_outside_fences(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """The first match of a pattern that does not start inside fenced code.
+
+    Args:
+        pattern: A MULTILINE pattern over the body.
+        text: The body, or part of it.
+
+    Returns:
+        The match, or None when every match is inside a fence or there is none.
+    """
+    lines = text.splitlines(keepends=True)
+    fenced = _fenced_lines([line.rstrip("\r\n") for line in lines])
+    starts = []
+    offset = 0
+    for line in lines:
+        starts.append(offset)
+        offset += len(line)
+    for match in pattern.finditer(text):
+        line_index = sum(1 for start in starts if start <= match.start()) - 1
+        if line_index not in fenced:
+            return match
+    return None
+
+
+def _remove_outside_fences(pattern: re.Pattern[str], text: str, count: int = 0) -> str:
+    """Remove matches of a pattern, leaving any inside fenced code alone.
+
+    Args:
+        pattern: A MULTILINE pattern over the body.
+        text: The body, or part of it.
+        count: The most matches to remove; 0 removes them all.
+
+    Returns:
+        The text without those matches.
+    """
+    removed = 0
+    while count == 0 or removed < count:
+        match = _search_outside_fences(pattern, text)
+        if match is None or match.end() == match.start():
+            break
+        text = text[: match.start()] + text[match.end() :]
+        removed += 1
+    return text
+
+
 # Any H1 at all, however it is spaced, which is what the title repair asks:
 # whether the reader already has a top-level heading of their own.
 _ANY_H1 = re.compile(r"^#\s+", re.MULTILINE)
@@ -673,8 +799,10 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
     reader's own writing into the blurb.
 
     Understands the shapes this vault holds: with and without an H1, description
-    under a heading or already inside a callout, in either order. Headings the
-    reader added stay with their content in the prose.
+    under a heading or already inside a callout, in either order, and OSK's
+    layout (ADR 0038), whose Author(s) line, Quotes query and still-empty lists
+    are Libris's scaffolding rather than prose. Headings the reader added stay
+    with their content in the prose.
 
     Args:
         body: Everything after the closing frontmatter fence.
@@ -687,8 +815,8 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
     description: str | None = None
     remainder = body
 
-    callout = _CALLOUT_HEADING.search(body)
-    heading = _DESCRIPTION_HEADING.search(body)
+    callout = _search_outside_fences(_CALLOUT_HEADING, body)
+    heading = _search_outside_fences(_DESCRIPTION_HEADING, body)
 
     if callout is not None:
         after = body[callout.end() :]
@@ -697,14 +825,39 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         remainder = body[: callout.start()] + rest
     elif heading is not None:
         after = body[heading.end() :]
-        section_break = _SECTION_BREAK.search(after)
+        section_break = _search_outside_fences(_SECTION_BREAK, after)
         end = section_break.start() if section_break else len(after)
         description = after[:end].strip()
         remainder = body[: heading.start()] + after[end:]
 
     prose = _strip_title_heading(remainder, titles)
-    prose = _NOTES_HEADING.sub("", prose)
+    if _opens_with_title_heading(remainder, titles):
+        prose = _OPENING_METADATA.sub("", prose, count=1)
+    for scaffold in _SCAFFOLD:
+        prose = _remove_outside_fences(scaffold, prose, count=1)
+    if _search_outside_fences(_READER_WRAPPER, prose) is not None:
+        prose = _remove_outside_fences(_READER_WRAPPER, prose, count=1)
+    else:
+        prose = _remove_outside_fences(_LEGACY_READER_WRAPPER, prose, count=1)
     return prose.strip(), (description or None)
+
+
+def _opens_with_title_heading(text: str, titles: tuple[str, ...]) -> bool:
+    """Whether a body opens with its title as H1, as OSK's layout does.
+
+    Only then is an Author(s) line straight below it Libris's. A heading the
+    linter leaked (`# Notes`) opens a note in the old layout, where every
+    Author(s) line is the reader's.
+
+    Args:
+        text: The note content with any description already removed.
+        titles: Headings that count as the note's own title heading.
+
+    Returns:
+        True when the first line is an H1 naming the title.
+    """
+    match = _H1.match(text.lstrip("\n"))
+    return match is not None and match.group(1).strip() in titles
 
 
 def _strip_title_heading(text: str, titles: tuple[str, ...]) -> str:
@@ -758,24 +911,81 @@ def _take_callout(text: str) -> tuple[str, str]:
     return "\n".join(quoted).strip(), "".join(lines[consumed:])
 
 
-def render_body(title: str, prose: str, description: str | None) -> str:
-    """Render a Book Note body: title, then the reader's notes, then the blurb.
+def render_body(
+    title: str,
+    prose: str,
+    description: str | None,
+    authors: Sequence[str] = (),
+) -> str:
+    """Render a Book Note body in OSK's layout (ADR 0038).
+
+    The title, who wrote it, the blurb, a live query for the book's quotes, the
+    reader's Key ideas, and empty References and Related lists for them to fill.
 
     Args:
         title: The book's title, which becomes the H1 the linter reads for an
-            alias (ADR 0012).
-        prose: Whatever the reader wrote.
+            alias (ADR 0012). The title, never the filename.
+        prose: Whatever the reader wrote, which goes under Key ideas.
         description: The description from an external source, if any.
+        authors: The book's authors, for the Author(s) line.
 
     Returns:
         The body, ending in a single newline.
     """
-    sections = [title_heading(title), READER_HEADING]
-    if prose:
-        sections.append(prose)
+    names = ", ".join(escape_template_syntax(a) for a in authors if a)
+    author_line = f"{_AUTHOR_LINE_PREFIX} {names}" if names else _AUTHOR_LINE_PREFIX
+    description_section = DESCRIPTION_HEADING
     if description:
-        sections.append(render_description_callout(description))
+        description_section += "\n" + render_description_callout(description)
+    reader_section = READER_HEADING + (f"\n{prose}" if prose else "")
+    sections = [
+        # Escaped as the authors are: a title can come from an override as
+        # well as the catalogue (#231).
+        title_heading(escape_template_syntax(title)),
+        f"{author_line}\n{_EMPTY_LINK_LINE}",
+        description_section,
+        QUOTES_SECTION,
+        reader_section,
+        *_EMPTY_LIST_SECTIONS,
+    ]
     return "\n\n".join(sections) + "\n"
+
+
+def add_description_callout(body: str, description: str) -> str | None:
+    """Put a description callout into a note that has none.
+
+    Changes nothing else in the body. The callout goes under the note's
+    `## Description` heading; a note without one gets the heading and callout
+    before its first section, or at the end when it has no sections.
+
+    Args:
+        body: Everything after the closing frontmatter fence.
+        description: The description to add.
+
+    Returns:
+        The body with the callout added, or None when it already has one or
+        there is no description.
+    """
+    if not description.strip() or has_description_callout(body):
+        return None
+    callout = render_description_callout(description)
+
+    heading = _search_outside_fences(_BARE_DESCRIPTION_HEADING, body)
+    if heading is not None:
+        rest = body[heading.end() :]
+        # Writing already under the heading is kept apart from the callout by
+        # a blank line, or the two would read as one callout. An empty section
+        # keeps its own spacing.
+        held = rest.startswith("\n") and rest[1:2] not in ("", "\n")
+        separator = "\n" if held else ""
+        return f"{body[: heading.end()]}\n{callout}{separator}{rest}"
+
+    section = _search_outside_fences(_FIRST_SECTION, body)
+    if section is not None:
+        start = section.start()
+        return f"{body[:start]}{DESCRIPTION_HEADING}\n{callout}\n\n{body[start:]}"
+
+    return f"{body.rstrip()}\n\n{DESCRIPTION_HEADING}\n{callout}\n"
 
 
 def title_heading(title: str) -> str:
@@ -791,12 +1001,13 @@ def title_heading(title: str) -> str:
 
 
 def add_missing_title_heading(body: str, title: object) -> str | None:
-    """Put the title heading above a body that opens with the reader's section.
+    """Put the title heading above a body that opens with the layout's own start.
 
-    A note whose body starts at the reader's heading with no H1 anywhere lost its
-    title heading somewhere, and the linter reads the first heading as the title
-    (ADR 0012). A body that already has an H1 is left alone, because that heading
-    may be the reader's own.
+    A note whose body starts where the layout does below its H1 - the Author(s)
+    line, or the reader's section in the layout before ADR 0038 - with no H1
+    anywhere lost its title heading somewhere, and the linter reads the first
+    heading as the title (ADR 0012). A body that already has an H1 is left
+    alone, because that heading may be the reader's own.
 
     Args:
         body: Everything after the closing frontmatter fence.
@@ -811,8 +1022,8 @@ def add_missing_title_heading(body: str, title: object) -> str | None:
     if (
         isinstance(title, str)
         and title
-        and stripped.startswith(READER_HEADING)
-        and not _ANY_H1.search(stripped)
+        and stripped.startswith((_AUTHOR_LINE_PREFIX, f"## {_LEGACY_READER_SECTION}"))
+        and _search_outside_fences(_ANY_H1, stripped) is None
     ):
         return f"\n{title_heading(title)}\n\n{stripped}"
     return None
@@ -832,8 +1043,10 @@ def merge_bodies(primary_body: str, secondary_body: str) -> str:
     Returns:
         The combined body, with the secondary's writing below a marker.
     """
-    primary = _LEGACY_DESCRIPTION_SECTION.sub("", primary_body).strip()
-    secondary = _LEGACY_DESCRIPTION_SECTION.sub("", secondary_body).strip()
+    primary = _remove_outside_fences(_LEGACY_DESCRIPTION_SECTION, primary_body).strip()
+    secondary = _remove_outside_fences(
+        _LEGACY_DESCRIPTION_SECTION, secondary_body
+    ).strip()
 
     if primary and secondary:
         merged = f"{primary}\n\n---\n\n**Merged from duplicate entry:**\n\n{secondary}"
@@ -854,7 +1067,7 @@ def has_title_heading(body: str) -> bool:
     Returns:
         True when an H1 is present anywhere in the body.
     """
-    return _H1.search(body) is not None
+    return _search_outside_fences(_H1, body) is not None
 
 
 def has_description_callout(body: str) -> bool:
@@ -866,7 +1079,7 @@ def has_description_callout(body: str) -> bool:
     Returns:
         True when the callout is present.
     """
-    return _CALLOUT_HEADING.search(body) is not None
+    return _search_outside_fences(_CALLOUT_HEADING, body) is not None
 
 
 def description_callout_lines(body: str) -> set[int]:
@@ -886,8 +1099,9 @@ def description_callout_lines(body: str) -> set[int]:
         heading excluded. Empty when the note carries no description callout.
     """
     lines = body.splitlines()
+    fenced = _fenced_lines(lines)
     for heading_index, line in enumerate(lines):
-        if _CALLOUT_HEADING.match(line):
+        if heading_index not in fenced and _CALLOUT_HEADING.match(line):
             break
     else:
         return set()

@@ -1332,16 +1332,16 @@ def test_enrichment_refuses_a_note_edited_while_it_worked(tmp_path, monkeypatch)
 
     path = tmp_path / "Dune.md"
     path.write_text("---\ntitle: Dune\nisbn: null\n---\n\n## Notes\n", encoding="utf-8")
-    real = markdown.has_description_callout
+    real = markdown.add_description_callout
 
-    def _edited_meanwhile(body):
+    def _edited_meanwhile(body, description):
         path.write_text(
             "---\ntitle: Dune\nisbn: null\n---\n\n## Notes\n\nTyped in Obsidian.\n",
             encoding="utf-8",
         )
-        return real(body)
+        return real(body, description)
 
-    monkeypatch.setattr(markdown, "has_description_callout", _edited_meanwhile)
+    monkeypatch.setattr(markdown, "add_description_callout", _edited_meanwhile)
     candidate = BookCandidate(
         title="Dune",
         authors=["Frank Herbert"],
