@@ -118,7 +118,15 @@ def test_the_vocabularies_ride_in_the_schemas(shelved):
     # offer from a hardcoded list, which no note has ever held - the drift a
     # served vocabulary exists to prevent, named here so a client that starts
     # keeping its own copy fails this test rather than repeating the mistake.
-    assert enums == ["To Read", "Reading", "Read", "Not To Read"]
+    assert enums == [
+        "To Read",
+        "To Read Again",
+        "Reading",
+        "On Hold",
+        "Read",
+        "Abandoned",
+        "Reference",
+    ]
     assert "Finished" not in enums
 
 

@@ -277,7 +277,7 @@ def test_a_remote_add_with_a_date_that_is_not_a_day_is_refused(tmp_path, given):
 
 def test_an_intent_for_a_book_already_held_is_absorbed_into_it(tmp_path):
     # Given an add-Intent queued before Mistborn reached the Shelf another way
-    intents, intent_id = _queued(tmp_path, fields={"priority": "High"})
+    intents, intent_id = _queued(tmp_path, fields={"priority": "30 - High"})
     create_book_note(MISTBORN, tmp_path)
     (path,) = tmp_path.glob("*.md")
     held = BookNote.read(path)
@@ -293,14 +293,14 @@ def test_an_intent_for_a_book_already_held_is_absorbed_into_it(tmp_path):
     assert settled["libris_id"] == held.libris_id
     assert [s.libris_id for s in report.absorbed] == [held.libris_id]
     # And the field it named is set on that note
-    assert BookNote.read(path).frontmatter["priority"] == "High"
+    assert BookNote.read(path).frontmatter["priority"] == "30 - High"
 
 
 def test_an_absorbed_intent_waits_rather_than_edit_a_file_replaced_since_the_match(
     tmp_path, monkeypatch
 ):
     # Given an add-Intent for Mistborn, which the Shelf already holds
-    intents, intent_id = _queued(tmp_path, fields={"priority": "High"})
+    intents, intent_id = _queued(tmp_path, fields={"priority": "30 - High"})
     create_book_note(MISTBORN, tmp_path)
     (path,) = tmp_path.glob("*.md")
 
@@ -330,7 +330,7 @@ def test_an_absorbed_intent_waits_rather_than_edit_a_file_replaced_since_the_mat
 def test_no_intent_is_applied_while_two_notes_share_a_libris_id(tmp_path):
     # Given an add-Intent for Mistborn, which the Shelf already holds - and
     # another Book's note claiming Mistborn's Libris ID, sorting ahead of it
-    intents, intent_id = _queued(tmp_path, fields={"priority": "High"})
+    intents, intent_id = _queued(tmp_path, fields={"priority": "30 - High"})
     create_book_note(MISTBORN, tmp_path)
     (mistborn,) = tmp_path.glob("*.md")
     shared = BookNote.read(mistborn).libris_id
@@ -691,16 +691,14 @@ def test_a_remote_update_naming_an_id_the_replica_lacks_is_refused(tmp_path):
 
 def test_sync_changes_only_the_field_a_remote_update_named(tmp_path):
     # Given Mistborn on the Shelf, with a priority and some notes of its own
-    held = _held(tmp_path, status="To Read", priority="High")
+    held = _held(tmp_path, status="To Read", priority="30 - High")
     held.path.write_text(
         held.path.read_text(encoding="utf-8") + "\nMy notes on it.\n",
         encoding="utf-8",
     )
     shelf.forget_indexes()
     before = BookNote.read(held.path)
-    intents, result = _queued_update(
-        tmp_path, held.libris_id, {"status": "Not To Read"}
-    )
+    intents, result = _queued_update(tmp_path, held.libris_id, {"status": "On Hold"})
 
     # When sync applies it
     report = apply_pending(tmp_path, intents)
@@ -713,7 +711,7 @@ def test_sync_changes_only_the_field_a_remote_update_named(tmp_path):
         if before.frontmatter.get(key) != after.frontmatter.get(key)
     }
     assert changed == {"status"}
-    assert after.frontmatter["status"] == "Not To Read"
+    assert after.frontmatter["status"] == "On Hold"
     assert "My notes on it." in held.path.read_text(encoding="utf-8")
     # And the Intent is applied, naming the note it changed
     settled = intents.items[result.intent_id]
@@ -890,9 +888,7 @@ def test_of_two_updates_to_one_field_the_later_one_stands(tmp_path):
     # Recorded in order; the fake container lists them newest first, as a
     # query is free to
     first = service.queue_update(replica, queue, held.libris_id, {"status": "Reading"})
-    second = service.queue_update(
-        replica, queue, held.libris_id, {"status": "Not To Read"}
-    )
+    second = service.queue_update(replica, queue, held.libris_id, {"status": "On Hold"})
     intents.items[first.intent_id]["recorded_at"] = "2026-03-14T12:00:00+00:00"
     intents.items[second.intent_id]["recorded_at"] = "2026-03-15T12:00:00+00:00"
 
@@ -902,7 +898,7 @@ def test_of_two_updates_to_one_field_the_later_one_stands(tmp_path):
     # Then both apply, and the later one is what the note says
     assert intents.items[first.intent_id]["outcome"] == "applied"
     assert intents.items[second.intent_id]["outcome"] == "applied"
-    assert BookNote.read(held.path).frontmatter["status"] == "Not To Read"
+    assert BookNote.read(held.path).frontmatter["status"] == "On Hold"
 
 
 def test_an_intent_of_a_kind_this_sync_does_not_know_waits(tmp_path):
@@ -958,9 +954,7 @@ def test_a_later_update_waits_behind_an_earlier_one_so_it_is_not_undone(
     queue = IntentQueue(intents)
     replica = ReplicaStore.from_shelf(tmp_path)
     first = service.queue_update(replica, queue, held.libris_id, {"status": "Reading"})
-    second = service.queue_update(
-        replica, queue, held.libris_id, {"status": "Not To Read"}
-    )
+    second = service.queue_update(replica, queue, held.libris_id, {"status": "On Hold"})
     intents.items[first.intent_id]["recorded_at"] = "2026-03-14T12:00:00+00:00"
     intents.items[second.intent_id]["recorded_at"] = "2026-03-15T12:00:00+00:00"
     update_book = service.update_book
@@ -985,7 +979,7 @@ def test_a_later_update_waits_behind_an_earlier_one_so_it_is_not_undone(
     apply_pending(tmp_path, intents)
     assert intents.items[first.intent_id]["outcome"] == "applied"
     assert intents.items[second.intent_id]["outcome"] == "applied"
-    assert BookNote.read(held.path).frontmatter["status"] == "Not To Read"
+    assert BookNote.read(held.path).frontmatter["status"] == "On Hold"
 
 
 def test_an_update_reaching_a_note_with_no_libris_id_of_its_own_waits(tmp_path):

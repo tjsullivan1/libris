@@ -49,6 +49,16 @@ function describe(book) {
   return authors ? `${book.title} — ${authors}` : book.title;
 }
 
+// A date the Library stamped on its own (ADR 0024), said aloud: someone who
+// abandoned or finished the book last month can only correct it now.
+const DERIVED_LABELS = { date_started: "Started", date_finished: "Finished" };
+
+function describeDerived(derived) {
+  return Object.entries(derived || {})
+    .map(([field, value]) => ` ${DERIVED_LABELS[field] || field} set to ${value}.`)
+    .join("");
+}
+
 function renderCandidates(candidates) {
   const list = el("candidate-list");
   list.replaceChildren();
@@ -253,7 +263,7 @@ async function add() {
     show("details", false);
     say(
       result.outcome === "created"
-        ? `Added ${describe(result.book)}.`
+        ? `Added ${describe(result.book)}.${describeDerived(result.derived)}`
         : `Already in your Library: ${describe(result.book)}.`,
       "good",
     );

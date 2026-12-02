@@ -249,7 +249,12 @@ def test_adding_applies_overrides(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("status", "stamp"), [("Read", "date_finished"), ("Reading", "date_started")]
+    ("status", "stamp"),
+    [
+        ("Read", "date_finished"),
+        ("Abandoned", "date_finished"),
+        ("Reading", "date_started"),
+    ],
 )
 def test_adding_a_book_as_read_dates_it_and_says_so(tmp_path, status, stamp):
     # Given a book added as Read (or Reading), naming no date
@@ -1003,6 +1008,51 @@ def test_finishing_a_book_stamps_the_date_and_says_so(tmp_path, update):
     today = date.today().isoformat()
     assert _read_back(tmp_path, note.libris_id).frontmatter["date_finished"] == today
     assert result.derived == {"date_finished": today}
+
+
+def test_abandoning_a_book_stamps_the_date_and_says_so(tmp_path, update):
+    # Given a book being read, with no finish date
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"], status="Reading")
+
+    # When it is marked Abandoned without a date
+    result = update(note, {"status": "Abandoned"})
+
+    # Then today is stamped as its finish and disclosed, as OSK's automation
+    # would stamp it (ADR 0038), so OSK finds nothing to do
+    today = date.today().isoformat()
+    assert _read_back(tmp_path, note.libris_id).frontmatter["date_finished"] == today
+    assert result.derived == {"date_finished": today}
+
+
+def test_abandoning_keeps_a_finish_date_already_on_the_note(tmp_path, update):
+    # Given a book with a finish date
+    note = _shelve(
+        tmp_path,
+        "Dune",
+        ["Frank Herbert"],
+        status="Reading",
+        date_finished="2026-01-02",
+    )
+
+    # When it is marked Abandoned
+    result = update(note, {"status": "Abandoned"})
+
+    # Then the date stands and nothing is derived
+    written = _read_back(tmp_path, note.libris_id).frontmatter["date_finished"]
+    assert str(written) == "2026-01-02"
+    assert result.derived == {}
+
+
+@pytest.mark.parametrize("status", ["To Read Again", "On Hold", "Reference"])
+def test_a_status_implying_no_date_stamps_none(tmp_path, update, status):
+    # Given a book nobody has dated
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"], status="Read")
+
+    # When it moves to a status that implies no date
+    result = update(note, {"status": status})
+
+    # Then nothing is stamped
+    assert result.derived == {}
 
 
 def test_starting_a_book_stamps_the_started_date(tmp_path, update):

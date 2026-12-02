@@ -195,6 +195,10 @@ class WriteResponse(BaseModel):
     book: BookRef
     outcome: str
     guarantee: str
+    # Fields the Library set that the request did not name: the date a status
+    # stamped (ADR 0024). Carried so the Surface can say so, because a stamped
+    # date cannot be told from a stated one afterwards.
+    derived: dict[str, str] = {}
 
 
 def libris_version() -> str:
@@ -409,6 +413,7 @@ def create_app() -> FastAPI:
             ),
             outcome=result.outcome.value,
             guarantee=GUARANTEE,
+            derived={name: str(value) for name, value in result.derived.items()},
         )
 
     @router.get("/fields", response_model=FieldVocabularies)

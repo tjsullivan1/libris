@@ -240,12 +240,31 @@ READING_FIELDS = (
     "referred_by",
 )
 
-# The values these fields may hold, taken from the vault rather than from what
-# the code used to assume (ADR 0005). Measured across all 3,136 notes: status
-# and priority already held nothing else. `consumed_via` held eleven shapes across
-# two types and joined them once ADR 0017 settled what it is.
-STATUS_VALUES = ("To Read", "Reading", "Read", "Not To Read")
-PRIORITY_VALUES = ("Low", "Medium", "High")
+# The values these fields may hold. Status and priority are OSK's, spelled as
+# OSK spells them, since a person sets them in Obsidian as well (ADR 0038).
+# `Not To Read` is gone, not aliased: the migration makes it Abandoned.
+# `consumed_via` held eleven shapes across two types and joined them once
+# ADR 0017 settled what it is.
+STATUS_VALUES = (
+    "To Read",
+    "To Read Again",
+    "Reading",
+    "On Hold",
+    "Read",
+    "Abandoned",
+    "Reference",
+)
+PRIORITY_VALUES = (
+    "10 - Top",
+    "20 - Very High",
+    "30 - High",
+    "40 - Medium",
+    "50 - Low",
+    "60 - Very Low",
+    "99 - TBD",
+)
+# A book nobody has triaged yet. A value, not an absence: OSK sorts on it.
+UNTRIAGED_PRIORITY = "99 - TBD"
 CONSUMED_VIA_VALUES = ("Physical", "Ebook", "Audiobook")
 FIELD_VOCABULARIES = {
     "status": STATUS_VALUES,

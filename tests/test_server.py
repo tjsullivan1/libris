@@ -6,6 +6,8 @@ without a credential, that nothing else is, and that an arbitrary web page
 cannot reach the daemon just because it runs on the same machine.
 """
 
+from datetime import date
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -596,6 +598,38 @@ def test_creating_a_book_note_answers_with_its_identity(token, tmp_path):
     assert body["outcome"] == "created"
     assert body["guarantee"] == "live_shelf"
     assert (tmp_path / "Dune - Frank Herbert.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("status", "stamp"),
+    [
+        ("Abandoned", "date_finished"),
+        ("Read", "date_finished"),
+        ("Reading", "date_started"),
+    ],
+)
+def test_an_add_that_stamps_a_date_says_so(token, tmp_path, status, stamp):
+    # Given a Shelf without the book
+    config.set_book_vault_path(tmp_path)
+
+    # When the extension adds it with a status that implies a date, naming none
+    response = _post_book(token, overrides={"status": status})
+
+    # Then the answer says which date the Library set, so the popup can tell
+    # the person while they can still correct it (ADR 0024)
+    assert response.status_code == 201
+    assert response.json()["derived"] == {stamp: date.today().isoformat()}
+
+
+def test_an_add_that_stamps_nothing_derives_nothing(token, tmp_path):
+    # Given a Shelf without the book
+    config.set_book_vault_path(tmp_path)
+
+    # When it is added as To Read
+    response = _post_book(token)
+
+    # Then nothing is reported as derived
+    assert response.json()["derived"] == {}
 
 
 def test_adding_a_book_whose_note_could_not_be_read_is_unavailable(

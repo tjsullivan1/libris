@@ -250,20 +250,30 @@ def test_stray_whitespace_in_an_author_name_is_collapsed(vault):
 
 # --- field value vocabularies (#65) ---
 #
-# Measured against the vault before writing these: all 3,136 notes already hold
-# a legal status (1,667 Read, 1,467 To Read, 1 Reading, 1 Not To Read) and a
-# legal priority (2,251 unset, then Low/Medium/High). Nothing needs migrating,
-# so this is pure enforcement. `format` is deliberately not validated here: it
-# holds eleven shapes across two types and needs a migration of its own.
+# Status and priority are OSK's (ADR 0038). The Shelf held four statuses and
+# Low/Medium/High priorities before it; the OSK migration (#247) rewrites them,
+# so the old values are refused rather than kept as aliases.
 
 
 def _candidate() -> BookCandidate:
     return BookCandidate(title="Dune", authors=["Frank Herbert"])
 
 
-@pytest.mark.parametrize("status", ["To Read", "Reading", "Read", "Not To Read"])
-def test_every_status_the_vault_uses_is_accepted(tmp_path, status):
-    # Given a status that exists in the vault today
+@pytest.mark.parametrize(
+    "status",
+    [
+        "To Read",
+        "To Read Again",
+        "Reading",
+        "On Hold",
+        "Read",
+        "Abandoned",
+        "Reference",
+    ],
+)
+def test_every_osk_status_is_accepted(tmp_path, status):
+    # Given one of OSK's seven statuses, spelled out here rather than read from
+    # the code, so a value dropped from the vocabulary fails this
     # When a note is created with it
     path = create_book_note(_candidate(), tmp_path, status=status)
 
@@ -272,7 +282,7 @@ def test_every_status_the_vault_uses_is_accepted(tmp_path, status):
 
 
 def test_an_unknown_status_is_refused(tmp_path):
-    # Given a status outside the four the Library defines
+    # Given a status outside the seven the Library defines
     # When a note is created with it
     # Then it is refused rather than silently written into the Shelf
     with pytest.raises(InvalidFieldValue):
@@ -300,9 +310,20 @@ def test_the_refusal_names_the_field_and_the_legal_values(tmp_path):
     assert "To Read" in message
 
 
-@pytest.mark.parametrize("priority", ["Low", "Medium", "High"])
-def test_every_priority_the_vault_uses_is_accepted(tmp_path, priority):
-    # Given a priority that exists in the vault today
+@pytest.mark.parametrize(
+    "priority",
+    [
+        "10 - Top",
+        "20 - Very High",
+        "30 - High",
+        "40 - Medium",
+        "50 - Low",
+        "60 - Very Low",
+        "99 - TBD",
+    ],
+)
+def test_every_osk_priority_is_accepted(tmp_path, priority):
+    # Given one of OSK's priorities, spelled as OSK spells them
     # When a note is created with it
     path = create_book_note(_candidate(), tmp_path, overrides={"priority": priority})
 
@@ -319,8 +340,34 @@ def test_priority_may_be_unset(tmp_path):
     assert path.exists()
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("status", "Not To Read"),
+        ("priority", "Low"),
+        ("priority", "Medium"),
+        ("priority", "High"),
+    ],
+)
+def test_the_values_before_osk_are_refused(tmp_path, field, value):
+    # Given a value the Shelf held before ADR 0038, which the migration
+    # rewrites rather than keeping as an alias
+    # When a note is created with it
+    # Then it is refused
+    with pytest.raises(InvalidFieldValue):
+        create_book_note(_candidate(), tmp_path, overrides={field: value})
+
+
+def test_a_new_note_is_untriaged(tmp_path):
+    # When a note is created with no priority named
+    path = create_book_note(_candidate(), tmp_path)
+
+    # Then it carries the value OSK sorts untriaged books under
+    assert "priority: 99 - TBD\n" in path.read_text(encoding="utf-8")
+
+
 def test_an_unknown_priority_is_refused(tmp_path):
-    # Given a priority outside Low, Medium, High
+    # Given a priority outside OSK's
     # When a note is created with it
     # Then it is refused
     with pytest.raises(InvalidFieldValue):
