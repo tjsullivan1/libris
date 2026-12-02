@@ -10,11 +10,14 @@ See ADR 0005, ADR 0009, ADR 0011 and ADR 0012.
 """
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from datetime import date, datetime, time, timezone
 from typing import Any
 
 import yaml
+
+from libris import icu_order
 
 # `yaml.safe_load` builds its parser in Python. libyaml does the same work in C,
 # and parsing frontmatter is the single largest component of a cold index build:
@@ -186,30 +189,235 @@ def load_book_frontmatter(text: str) -> Any:
     Raises:
         yaml.YAMLError: If the block cannot be parsed.
     """
-    return parse_frontmatter_yaml(text)
+    data = parse_frontmatter_yaml(text)
+    if not isinstance(data, dict):
+        return data
+    return _from_disk(data)
+
+
+# OSK's spelling of a Rating on disk (ADR 0038): stars are a display, a number
+# is a value, so only the disk sees them. Index n is the Rating n + 1.
+RATING_STARS = tuple("★" * n + "☆" * (5 - n) for n in range(1, 6))
+# The tags that make a note an OSK book note. Always on disk, never inside
+# Libris, where `tags` means only the reader's own.
+TYPE_TAGS = ("zone/areas", "zone/areas/literature_notes", "type/book")
+# OSK's linter sorts every list on save except the ones it is told to leave;
+# authors is one, because its order says who wrote the book first.
+_LISTS_KEPT_IN_ORDER = frozenset({"authors"})
+
+# Where each character sits in ICU's order: its group, and which variant of
+# the group it is. icu_order is read out of ICU, not recalled (see its header).
+_ICU_RANK: dict[str, tuple[int, int]] = {
+    char: (group, variant)
+    for group, chars in enumerate(icu_order.GROUPS)
+    for variant, char in enumerate(chars)
+}
+# ICU sorts a script icu_order does not list after the ones it does, and a
+# symbol it does not list among the other symbols, before currency. Coarser than
+# ICU, but it only decides between two such characters at the same place.
+_ICU_UNLISTED_LETTER = len(icu_order.GROUPS)
+_ICU_UNLISTED_SYMBOL = (
+    min(
+        rank[0]
+        for char, rank in _ICU_RANK.items()
+        if unicodedata.category(char) == "Sc"
+    )
+    - 1
+)
+
+_Weights = tuple[tuple[int, ...], tuple[int, ...], int]
+
+
+def _icu_weights(char: str) -> list[_Weights]:
+    """One character's weights at ICU's three levels.
+
+    Args:
+        char: A single character.
+
+    Returns:
+        One (primary, secondary, tertiary) triple per character ICU reads it
+        as - two for ß, which it reads as "ss". The primary is where the base
+        character sorts; the secondary its variant and accents; the tertiary
+        its case, lower first as ICU's English order puts it.
+    """
+    decomposed = unicodedata.normalize("NFD", char)
+    base, accents = decomposed[0], tuple(ord(mark) for mark in decomposed[1:])
+    lower = base.lower()
+    if len(lower) != 1:  # İ lowercases to two characters; ICU sorts it as I
+        lower = base
+    case = 1 if base != lower else 0
+    if lower in icu_order.EXPANSIONS:
+        return [
+            (primary, (*secondary, *accents), case)
+            for part in icu_order.EXPANSIONS[lower]
+            for primary, secondary, _ in _icu_weights(part)
+        ]
+    if lower in _ICU_RANK:
+        group, variant = _ICU_RANK[lower]
+        return [((group,), (variant, *accents), case)]
+    if lower.isdigit():
+        digit = str(unicodedata.digit(lower, 0))
+        return [((_ICU_RANK[digit][0],), accents, case)]
+    if lower.isspace():
+        return [((_ICU_RANK[" "][0],), accents, case)]
+    if unicodedata.category(lower).startswith("L"):
+        return [((_ICU_UNLISTED_LETTER, ord(lower)), accents, case)]
+    return [((_ICU_UNLISTED_SYMBOL, 1 + ord(lower)), accents, case)]
+
+
+def _icu_key(text: str) -> tuple[tuple[Any, ...], ...]:
+    """A sort key that orders strings the way ICU's `localeCompare` does.
+
+    All primary weights first, then secondary, then case: ICU compares a whole
+    string at one level before it looks at the next.
+
+    Args:
+        text: The string to order.
+
+    Returns:
+        The key.
+    """
+    weights = [w for char in text for w in _icu_weights(char)]
+    return (
+        tuple(w[0] for w in weights),
+        tuple(w[1] for w in weights),
+        tuple(w[2] for w in weights),
+    )
+
+
+def _linter_list_key(item: str) -> tuple[Any, ...]:
+    """The order OSK's linter sorts a list into (`sort-yaml-array-values`).
+
+    It compares the lowercased items with `localeCompare`, and on a tie the
+    items as written. Read from the linter's own source (ADR 0038, #244).
+
+    Args:
+        item: One list item, as the YAML spells it - quotes included, because
+            the linter sorts the text it finds.
+
+    Returns:
+        The key.
+    """
+    return (_icu_key(item.lower()), _icu_key(item))
+
+
+def _yaml_item_text(value: object) -> str:
+    """A list item as the renderer will write it, which is what the linter sorts.
+
+    Args:
+        value: One list item.
+
+    Returns:
+        Its YAML text, quotes included when the dumper adds them.
+    """
+    dumped = dump_frontmatter_yaml({"k": [value]})
+    return dumped.splitlines()[1][len("  - ") :]
+
+
+def _from_disk(data: dict[str, Any]) -> dict[str, Any]:
+    """Turn a Book Note's fields as OSK spells them into Libris's.
+
+    Stars become a Rating; a value that is not one of the five spellings - an
+    old note's `0`, or a number - is left as it is, for a write to refuse.
+    The type tags are taken out.
+
+    Args:
+        data: The parsed frontmatter mapping.
+
+    Returns:
+        A new mapping, in the same key order.
+    """
+    fields = dict(data)
+    rating = fields.get("rating")
+    if isinstance(rating, str):
+        if rating in RATING_STARS:
+            fields["rating"] = RATING_STARS.index(rating) + 1
+        elif not rating.strip():
+            fields["rating"] = None
+    if "tags" in fields:
+        fields["tags"] = _readers_tags(fields["tags"])
+    return fields
+
+
+def _readers_tags(tags: object) -> object:
+    """The reader's own tags, with OSK's type tags taken out.
+
+    Args:
+        tags: The `tags` value as the note holds it.
+
+    Returns:
+        A list without the type tags, None when nothing else was there, or the
+        value unchanged when it is neither a list nor a string.
+    """
+    if isinstance(tags, str):
+        return None if tags in TYPE_TAGS else tags
+    if not isinstance(tags, list):
+        return tags
+    own = [tag for tag in tags if tag not in TYPE_TAGS]
+    return own or None
+
+
+def _to_disk(data: dict[str, Any]) -> dict[str, Any]:
+    """Turn a Book Note's fields into OSK's spelling and order (ADR 0038).
+
+    The Rating as stars, the type tags added, `created` filled from
+    `date_added` when the note has none, every list but `authors` sorted, and
+    every key in alphabetical order - the shape OSK's linter would leave, so it
+    has nothing to change when the note is saved in Obsidian.
+
+    Args:
+        data: The fields as Libris holds them.
+
+    Returns:
+        A new mapping, ready to dump.
+    """
+    fields = dict(data)
+    rating = fields.get("rating")
+    if isinstance(rating, int) and not isinstance(rating, bool) and 1 <= rating <= 5:
+        fields["rating"] = RATING_STARS[rating - 1]
+
+    own = fields.get("tags")
+    if isinstance(own, str):
+        own = [own]
+    if own is None or isinstance(own, list):
+        fields["tags"] = [*(own or []), *(t for t in TYPE_TAGS if t not in (own or []))]
+
+    if fields.get("created") is None and fields.get("date_added") is not None:
+        fields["created"] = fields["date_added"]
+
+    for key, value in fields.items():
+        if isinstance(value, list) and key not in _LISTS_KEPT_IN_ORDER:
+            fields[key] = sorted(
+                value, key=lambda item: _linter_list_key(_yaml_item_text(item))
+            )
+    # Keys as the linter's `yaml-key-sort` compares them: lowercased, then by
+    # character code, with ties left in place (ADR 0038, #244).
+    return dict(sorted(fields.items(), key=lambda pair: str(pair[0]).lower()))
 
 
 def render_book_frontmatter(data: dict[str, Any]) -> str:
     """Render a Book Note's fields as the YAML that sits between its fences.
 
     The one door every Book Note's fields go out through (ADR 0031, ADR 0038),
-    and the counterpart of `load_book_frontmatter`.
+    and the counterpart of `load_book_frontmatter`. Written in OSK's shape.
 
     Args:
-        data: The frontmatter mapping, in the order its fields are to appear.
+        data: The fields as Libris holds them. Their order does not matter:
+            the keys are written alphabetically.
 
     Returns:
         The YAML for between the `---` fences, ending in a newline.
     """
-    return dump_frontmatter_yaml(data)
+    return dump_frontmatter_yaml(_to_disk(data))
 
 
 def render_book_note(data: dict[str, Any], body: str) -> str:
     """Render a whole Book Note: its frontmatter block, then its body.
 
-    The body is written exactly as given. A body carries its own leading
-    newlines, and a writer that tidied them cost an indented code block its
-    indent once already (#99).
+    The body is written as given, except that a blank line always follows the
+    closing fence, as OSK's linter would add one (ADR 0038). A body carries its
+    own leading newlines, and a writer that tidied them cost an indented code
+    block its indent once already (#99), so nothing else is touched.
 
     Args:
         data: The frontmatter mapping, in the order its fields are to appear.
@@ -218,6 +426,8 @@ def render_book_note(data: dict[str, Any], body: str) -> str:
     Returns:
         The note's full text.
     """
+    if body and not body.startswith(("\n", "\r\n")):
+        body = "\n" + body
     return f"---\n{render_book_frontmatter(data).strip()}\n---\n{body}"
 
 
@@ -545,6 +755,15 @@ def validate_field_value(field: str, value: object) -> None:
     """
     if field in READER_DATE_FIELDS and value is not None:
         _validate_reader_date(field, value)
+        return
+    if field == "rating" and value is not None:
+        # 1 to 5, or unset. Zero is not a Rating: on the Shelf it meant
+        # unrated, and OSK has no spelling for it (ADR 0038).
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 5:
+            raise InvalidFieldValue(
+                f"Invalid rating: {value!r}. A rating is a whole number from 1 "
+                "to 5, or unset."
+            )
         return
     allowed = FIELD_VOCABULARIES.get(field)
     if allowed is None or value is None:

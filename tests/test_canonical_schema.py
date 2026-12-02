@@ -452,8 +452,8 @@ def test_a_multi_format_note_keeps_both(tmp_path):
         overrides={"consumed_via": ["Physical", "Audiobook"]},
     )
 
-    # Then nothing is lost
-    assert read_frontmatter(path)["consumed_via"] == ["Physical", "Audiobook"]
+    # Then nothing is lost, written sorted as OSK's linter would (ADR 0038)
+    assert read_frontmatter(path)["consumed_via"] == ["Audiobook", "Physical"]
 
 
 def test_a_bare_string_format_is_stored_as_a_list(tmp_path):
@@ -605,7 +605,7 @@ def test_a_list_is_still_accepted_for_format(tmp_path):
     )
 
     # Then it is written
-    assert read_frontmatter(path)["consumed_via"] == ["Physical", "Audiobook"]
+    assert read_frontmatter(path)["consumed_via"] == ["Audiobook", "Physical"]
 
 
 # --- the frontmatter parser (#94) ------------------------------------------
@@ -740,28 +740,34 @@ def test_a_stamped_date_is_written_as_the_shelf_writes_one(tmp_path):
 # A note as it sits on the real Shelf, spelled by Obsidian: lists indented under
 # their key, empty values blank, double quotes only where a value needs them, a
 # long title on one line, and an ISBN-10 whose leading zero the quotes protect.
+# In OSK's shape (ADR 0038): keys alphabetical, the type tags, `created`. The
+# unmodelled `date_published_year` sits in its alphabetical place too.
 OBSIDIAN_NOTE = (
     "---\n"
-    "libris_id: 01KQZVQW00D7JWAYAPCBKYYSV4\n"
-    "title: \"Brotopia: Breaking Up the Boys' Club of Silicon Valley, a Title Long"
-    ' Enough That PyYAML Would Fold It"\n'
     "authors:\n"
     "  - Emily Chang\n"
     '  - "#1 Co-Author"\n'
-    'isbn: "0786937521"\n'
-    "pages: 497\n"
-    "published_on: 2011-10-04\n"
-    'google_books_id: ""\n'
     "categories: []\n"
-    "franchise:\n"
-    "status: Read\n"
-    "priority:\n"
-    "rating:\n"
     "consumed_via:\n"
     "  - Audiobook\n"
-    "tags: Book\n"
+    "created: 2026-05-07\n"
     "date_added: 2026-05-07\n"
     'date_published_year: "2018"\n'
+    "franchise:\n"
+    'google_books_id: ""\n'
+    'isbn: "0786937521"\n'
+    "libris_id: 01KQZVQW00D7JWAYAPCBKYYSV4\n"
+    "pages: 497\n"
+    "priority:\n"
+    "published_on: 2011-10-04\n"
+    "rating:\n"
+    "status: Read\n"
+    "tags:\n"
+    "  - type/book\n"
+    "  - zone/areas\n"
+    "  - zone/areas/literature_notes\n"
+    "title: \"Brotopia: Breaking Up the Boys' Club of Silicon Valley, a Title Long"
+    ' Enough That PyYAML Would Fold It"\n'
     "---\n"
     "\n"
     "# Brotopia\n"
@@ -783,7 +789,7 @@ def test_setting_one_field_changes_only_its_line(tmp_path):
     before = OBSIDIAN_NOTE.splitlines()
     after = path.read_text(encoding="utf-8").splitlines()
     changed = [(old, new) for old, new in zip(before, after, strict=True) if old != new]
-    assert changed == [("rating:", "rating: 4")]
+    assert changed == [("rating:", "rating: ★★★★☆")]
 
 
 @pytest.mark.parametrize("value", ["0786937521", "08", "0o17", "1e3"])

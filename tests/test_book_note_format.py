@@ -5,6 +5,8 @@ Today they change nothing, and these tests hold them to that: a note read and
 written back through them is the note that was there.
 """
 
+from pathlib import Path
+
 import pytest
 
 from libris.api import BookCandidate
@@ -15,6 +17,7 @@ from libris.markdown import (
 )
 from libris.note_format import (
     READER_HEADING,
+    InvalidFieldValue,
     add_description_callout,
     add_missing_title_heading,
     description_callout_lines,
@@ -23,39 +26,49 @@ from libris.note_format import (
     load_book_frontmatter,
     merge_bodies,
     render_body,
+    render_book_frontmatter,
     render_book_note,
     split_body,
     title_heading,
+    validate_field_value,
 )
 
-# Spelled the way Obsidian spells a note on the Shelf: empty values with no
-# `null`, an indented list, an ISBN-10 that YAML 1.2 would read as a number, a
-# long title on one line, an apostrophe, and a date that must stay text. The
-# body opens with an indented code block, the shape #99 broke.
+# Spelled the way OSK spells a book note (ADR 0038): every key alphabetical,
+# every list but `authors` sorted, the Rating as stars, the type tags among the
+# reader's own, and a blank line after the fence. And as Obsidian spells YAML:
+# empty values with no `null`, an indented list, an ISBN-10 that YAML 1.2 would
+# read as a number, a long title on one line, an apostrophe, and a date that
+# must stay text. `authors` is deliberately out of alphabetical order. The body
+# opens with an indented code block, the shape #99 broke.
 _SHELF_NOTE = (
     "---\n"
-    "libris_id: lb-2020-05-05-abc123\n"
-    "title: \"Boys' Club: A Very Long Title That PyYAML Would Otherwise Fold Onto A "
-    'Second Line At Eighty Columns"\n'
+    "aliases:\n"
+    "  - Boys' Club\n"
     "authors:\n"
     "  - Frank Herbert\n"
     "  - Brian Herbert\n"
-    'isbn: "0786937521"\n'
-    "pages: 412\n"
-    'published_on: "1965"\n'
     "categories:\n"
     "  - Fiction\n"
-    "franchise:\n"
-    "status: Read\n"
-    "priority:\n"
-    "rating: 4\n"
     "consumed_via:\n"
     "  - Audiobook\n"
-    "tags: Book\n"
+    "created: 2020-05-05\n"
     "date_added: 2020-05-05\n"
     "date_finished: 2021-01-02\n"
-    "aliases:\n"
-    "  - Boys' Club\n"
+    "franchise:\n"
+    'isbn: "0786937521"\n'
+    "libris_id: lb-2020-05-05-abc123\n"
+    "pages: 412\n"
+    "priority: 99 - TBD\n"
+    'published_on: "1965"\n'
+    "rating: ★★★★☆\n"
+    "status: Read\n"
+    "tags:\n"
+    "  - review\n"
+    "  - type/book\n"
+    "  - zone/areas\n"
+    "  - zone/areas/literature_notes\n"
+    "title: \"Boys' Club: A Very Long Title That PyYAML Would Otherwise Fold Onto A "
+    'Second Line At Eighty Columns"\n'
     "---\n"
     "\n"
     "    an indented code block the reader wrote\n"
@@ -79,6 +92,240 @@ def test_a_shelf_note_read_and_rendered_back_is_unchanged():
     assert written == _SHELF_NOTE
 
 
+def test_inside_libris_a_rating_is_a_number_and_tags_are_the_readers():
+    # When the OSK-spelled note's fields are loaded
+    frontmatter_yaml, _ = split_frontmatter(_SHELF_NOTE)
+    fields = load_book_frontmatter(frontmatter_yaml)
+
+    # Then the stars are a Rating, the type tags are gone, and authors keep
+    # the order that says who wrote the book first
+    assert fields["rating"] == 4
+    assert fields["tags"] == ["review"]
+    assert fields["authors"] == ["Frank Herbert", "Brian Herbert"]
+
+
+@pytest.mark.parametrize(
+    ("rating", "stars"), [(n, "★" * n + "☆" * (5 - n)) for n in range(1, 6)]
+)
+def test_each_rating_is_written_as_osks_stars_and_read_back(rating, stars):
+    # When a Rating is rendered
+    written = render_book_frontmatter({"rating": rating})
+
+    # Then it is stars on disk, and the stars read back as the number
+    assert f"rating: {stars}\n" in written
+    assert load_book_frontmatter(written)["rating"] == rating
+
+
+@pytest.mark.parametrize("on_disk", ["rating:\n", 'rating: ""\n'])
+def test_an_empty_rating_reads_as_unset(on_disk):
+    # Then an empty Rating is no Rating
+    assert load_book_frontmatter(on_disk)["rating"] is None
+
+
+@pytest.mark.parametrize("on_disk", ["rating: 0\n", "rating: ★★\n", "rating: 6\n"])
+def test_a_rating_that_is_not_one_is_left_for_a_write_to_refuse(on_disk):
+    # When a value that is no Rating is read - an old note's zero, a bad
+    # spelling - it is not quietly turned into one, nor dropped
+    value = load_book_frontmatter(on_disk)["rating"]
+    assert value not in (1, 2, 3, 4, 5, None)
+
+    # And writing it is refused, as any value out of range is
+    with pytest.raises(InvalidFieldValue):
+        validate_field_value("rating", value)
+
+
+def test_zero_is_not_a_rating():
+    # Then zero, which on the Shelf meant unrated, is refused
+    with pytest.raises(InvalidFieldValue):
+        validate_field_value("rating", 0)
+
+
+def test_the_type_tags_are_always_written_and_never_doubled():
+    # When fields with no tags, and fields already carrying a type tag, are
+    # rendered
+    bare = render_book_frontmatter({"title": "Dune"})
+    carried = render_book_frontmatter({"tags": ["type/book", "review"]})
+
+    # Then each is written once, sorted among the reader's own
+    assert (
+        "tags:\n  - type/book\n  - zone/areas\n  - zone/areas/literature_notes\n"
+        in bare
+    )
+    assert carried.count("type/book") == 1
+    assert (
+        "tags:\n  - review\n  - type/book\n  - zone/areas\n"
+        "  - zone/areas/literature_notes\n"
+    ) in carried
+
+
+def test_created_is_filled_from_date_added_once_and_then_left_alone():
+    # When fields with no `created` are rendered
+    filled = render_book_frontmatter({"date_added": "2020-05-05"})
+
+    # Then it is the day the book joined the Library
+    assert "created: 2020-05-05\n" in filled
+
+    # And a `created` already there is never touched, whatever date_added says
+    kept = render_book_frontmatter(
+        {"created": "2026-03-19T17:11", "date_added": "2020-05-05"}
+    )
+    assert "created: 2026-03-19T17:11\n" in kept
+
+
+def test_every_list_but_authors_is_written_sorted_and_keys_alphabetically():
+    # When fields are rendered in no particular order
+    written = render_book_frontmatter(
+        {
+            "title": "Dune",
+            "authors": ["Frank Herbert", "Brian Herbert"],
+            "consumed_via": ["Physical", "Audiobook"],
+            "aliases": ["Dune", "Dune (Deluxe)", "Arrakis"],
+            "categories": ["Science Fiction", "Fiction"],
+            "related_media": ["[[Zeta]]", "[[Alpha]]"],
+        }
+    )
+
+    # Then the keys come out alphabetically and every list but authors sorted
+    keys = [line.split(":")[0] for line in written.splitlines() if line[:1].isalpha()]
+    assert keys == sorted(keys)
+    assert "authors:\n  - Frank Herbert\n  - Brian Herbert\n" in written
+    assert "consumed_via:\n  - Audiobook\n  - Physical\n" in written
+    assert "aliases:\n  - Arrakis\n  - Dune\n  - Dune (Deluxe)\n" in written
+    assert "categories:\n  - Fiction\n  - Science Fiction\n" in written
+    assert 'related_media:\n  - "[[Alpha]]"\n  - "[[Zeta]]"\n' in written
+
+
+def test_a_new_note_carries_the_type_tags_and_no_book_tag(tmp_path):
+    # When a note is created with no tags named
+    path = create_book_note(BookCandidate(title="Dune", authors=["F"]), tmp_path)
+
+    # Then OSK's type tags say what it is, and the old `Book` default is gone
+    text = path.read_text(encoding="utf-8")
+    assert (
+        "tags:\n  - type/book\n  - zone/areas\n  - zone/areas/literature_notes\n"
+        in text
+    )
+    assert "Book\n" not in text.split("---")[1].replace("type/book\n", "")
+
+
+# A Book Note Libris wrote into OSK, then saved in Obsidian: OSK's linter
+# sorted it and update-time stamped it with `updated` (#244). Copied from the
+# vault byte for byte, so the order tested is the linter's, not one assumed.
+# `authors` came back sorted only because OSK's linter did not yet leave it be.
+_OSK_LINTED = Path(__file__).parent / "fixtures" / "osk_linted_book_note.md"
+
+
+def _osk_linted() -> tuple[str, str, str]:
+    raw = _OSK_LINTED.read_bytes().decode("utf-8")
+    assert "\r" not in raw, "the fixture lost its LF endings: see .gitattributes"
+    _, frontmatter, body = raw.split("---\n", 2)
+    return raw, frontmatter, body
+
+
+def test_a_note_osks_linter_saved_reads_and_writes_back_byte_for_byte():
+    # Given a note as OSK's linter left it
+    raw, frontmatter, body = _osk_linted()
+
+    # When Libris reads it and writes it back
+    written = render_book_note(load_book_frontmatter(frontmatter), body)
+
+    # Then it is the note the linter saved
+    assert written == raw
+
+
+def test_libris_sorts_a_note_into_the_order_osks_linter_did():
+    # Given the linted note's fields, with its keys and lists put out of order
+    raw, frontmatter, body = _osk_linted()
+    fields = load_book_frontmatter(frontmatter)
+    shuffled = {
+        key: value[::-1] if isinstance(value, list) and key != "authors" else value
+        for key, value in reversed(fields.items())
+    }
+    assert list(shuffled) != list(fields)
+    assert shuffled["categories"] != fields["categories"]
+
+    # When Libris writes them
+    written = render_book_note(shuffled, body)
+
+    # Then it puts them back in the linter's order, byte for byte
+    assert written == raw
+
+
+# Each list in the order OSK's linter put it in: its comparator, run in Node,
+# which is the ICU Obsidian sorts with. One case per rule ICU applies that a
+# plain sort gets wrong (#244).
+_LINTER_ORDERS = {
+    "case ties, lower first": ["Fiction", "science fiction", "Science Fiction"],
+    "accents count after the letters": ["Epopee", "Épopée", "epopees", "Fiction"],
+    "punctuation, then digits, then letters": [
+        "_draft",
+        "#1 Ladies",
+        "1984",
+        "a",
+        "Zeta",
+    ],
+    "apostrophes tie until the rest differs": ["’($_[Z", "']", "'a", "’b"],
+    "ß reads as ss": ["sa", "ßa", "st", "sz"],
+    "Greek after Latin": ["a", "z", "α", "Ω"],
+    "symbols before currency": ["★", "📚", "$e", "e$"],
+    "wikilinks by their text": ["[[alpha]]", "[[Beta]]", "[[Zeta]]"],
+}
+
+
+@pytest.mark.parametrize("expected", _LINTER_ORDERS.values(), ids=_LINTER_ORDERS)
+def test_a_list_sorts_into_the_order_osks_linter_gives_it(expected):
+    from libris.note_format import _linter_list_key
+
+    # Given the list out of order
+    shuffled = expected[::-1]
+
+    # When Libris sorts it as the linter will
+    ordered = sorted(shuffled, key=_linter_list_key)
+
+    # Then it is the linter's order
+    assert ordered == expected
+
+
+def test_a_list_is_sorted_by_its_text_as_written_quotes_and_all():
+    # Given an item YAML must quote ("1984" would read back as a number) and
+    # one it need not. Unquoted, "(" sorts before "1"; written, '"' sorts
+    # before "(", and the linter sorts what is written.
+    written = render_book_frontmatter({"categories": ["(draft)", "1984"]})
+
+    # Then the quoted item comes first, as the linter would put it
+    assert 'categories:\n  - "1984"\n  - (draft)\n' in written
+
+
+def test_keys_sort_the_way_osks_linter_sorted_them():
+    # Given keys in the order OSK's linter saved them: lowercased, then by
+    # character, so `a-key` < `a_key` < `ab` and case never splits a run
+    linter_order = [
+        "a-key",
+        "a_key",
+        "ab",
+        "ai_generated",
+        "aKey",
+        "aliases",
+        "title",
+        "Zebra_key",
+    ]
+
+    # When Libris writes them, handed over in reverse
+    written = render_book_frontmatter({key: "x" for key in reversed(linter_order)})
+
+    # Then they come out in the linter's order
+    keys = [line.split(":")[0] for line in written.splitlines()]
+    assert [key for key in keys if key in linter_order] == linter_order
+
+
+def test_a_blank_line_follows_the_closing_fence():
+    # When a note whose body starts straight after the fence is rendered
+    written = render_book_note({"title": "Dune"}, "# Dune\n")
+
+    # Then a blank line is put between them, as OSK's linter would
+    assert written.endswith("---\n\n# Dune\n")
+
+
 def test_the_body_is_rendered_exactly_as_given():
     # Given a body that opens with blank lines and an indented block
     body = "\n\n    indented\n"
@@ -87,7 +334,7 @@ def test_the_body_is_rendered_exactly_as_given():
     written = render_book_note({"title": "Dune"}, body)
 
     # Then the body follows the closing fence untouched (#99)
-    assert written == "---\ntitle: Dune\n---\n" + body
+    assert written.endswith("title: Dune\n---\n" + body)
 
 
 @pytest.mark.parametrize(

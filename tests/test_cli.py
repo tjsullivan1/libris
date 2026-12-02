@@ -120,7 +120,7 @@ def test_cleanup_command(tmp_path):
 
     # Verify file content
     content = legacy_file.read_text()
-    assert "tags: Book" in content
+    assert "  - type/book\n" in content
 
     # Run again
     result = runner.invoke(app, ["cleanup"])
@@ -1955,7 +1955,7 @@ def test_cleanup_reports_a_note_removed_while_it_ran_and_carries_on(
     assert result.exit_code == 0, result.output
     assert "Gone.md is gone" in result.output
     assert not gone.exists()
-    assert "tags: Book" in kept.read_text(encoding="utf-8")
+    assert "  - type/book\n" in kept.read_text(encoding="utf-8")
 
 
 def test_clean_reports_a_note_removed_before_it_was_written(monkeypatch, tmp_path):

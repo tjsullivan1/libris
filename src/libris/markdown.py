@@ -34,8 +34,10 @@ from .note_format import (
     validate_field_value,
 )
 
-# Values a Book Note starts with when nothing else supplies them.
-_FRONTMATTER_DEFAULTS = {"tags": "Book", "status": "To Read"}
+# Values a Book Note starts with when nothing else supplies them. No `Book`
+# tag: OSK's type tags say what a note is, and the renderer writes them on
+# every note (ADR 0038).
+_FRONTMATTER_DEFAULTS = {"status": "To Read"}
 
 # Derived from the canonical field order so a note written today and a note
 # migrated from years ago cannot disagree about which fields exist.

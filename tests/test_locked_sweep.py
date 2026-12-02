@@ -92,7 +92,7 @@ def test_cleanup_reports_a_locked_note_and_repairs_the_rest(shelf, lock_note, re
     assert result.exit_code == 0, result.output
     assert "A Locked.md could not be accessed" in result.output
     assert "1 note(s) could not be accessed" in result.output
-    assert "tags: Book" in kept.read_text(encoding="utf-8")
+    assert "  - type/book\n" in kept.read_text(encoding="utf-8")
     lock_note(locked)
     assert locked.read_bytes() == before
 
@@ -111,7 +111,7 @@ def test_cleanup_reports_a_note_left_damaged_and_repairs_the_rest(shelf, monkeyp
     assert result.exit_code == 0, result.output
     assert "A Damaged.md failed partway" in result.output
     assert "1 note(s) may be damaged" in result.output
-    assert "tags: Book" in kept.read_text(encoding="utf-8")
+    assert "  - type/book\n" in kept.read_text(encoding="utf-8")
 
 
 def test_clean_reports_a_locked_note_rather_than_a_traceback(
