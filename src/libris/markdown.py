@@ -19,16 +19,17 @@ from .note_format import (
     MODELLED_FIELDS,
     SUPERSEDED_IDS_FIELD,
     TemplateSyntaxInMetadata,
+    add_missing_title_heading,
     carries_template_syntax,
-    dump_frontmatter_yaml,
     has_description_callout,
+    load_book_frontmatter,
     mint_libris_id,
     normalize_field_value,
-    parse_frontmatter_yaml,
     read_formats,
     read_isbn,
     read_libris_ids,
     render_body,
+    render_book_note,
     render_description_callout,
     validate_field_value,
 )
@@ -146,7 +147,7 @@ class BookNote:
         if split is None:
             return None
         try:
-            data = parse_frontmatter_yaml(split[0])
+            data = load_book_frontmatter(split[0])
         except Exception:
             return None
         if not isinstance(data, dict):
@@ -370,10 +371,8 @@ def create_book_note(
             validate_field_value(key, value)
             frontmatter[key] = value
 
-    yaml_content = dump_frontmatter_yaml(frontmatter)
-
     body = render_body(book.title, "", book.description)
-    create_note(file_path, f"---\n{yaml_content}---\n\n{body}")
+    create_note(file_path, render_book_note(frontmatter, "\n" + body))
     return file_path
 
 
@@ -901,7 +900,7 @@ def edit_note(
 
         frontmatter_yaml, body = split
         try:
-            data = parse_frontmatter_yaml(frontmatter_yaml)
+            data = load_book_frontmatter(frontmatter_yaml)
         except yaml.YAMLError as exc:
             raise FrontmatterUnreadable(f"{file_path.name}: {exc}") from None
         if not isinstance(data, dict):
@@ -914,8 +913,7 @@ def edit_note(
         data.update(changes or {})
         if new_body is not None:
             body = new_body
-        rendered = dump_frontmatter_yaml(data).strip()
-        _write_through(handle, file_path, "---\n" + rendered + "\n---\n" + body, raw)
+        _write_through(handle, file_path, render_book_note(data, body), raw)
     return data, body
 
 
@@ -1252,7 +1250,7 @@ def ensure_frontmatter_fields(
     frontmatter_yaml, rest_of_content = split
 
     try:
-        data = parse_frontmatter_yaml(frontmatter_yaml)
+        data = load_book_frontmatter(frontmatter_yaml)
         if not isinstance(data, dict):
             return False, None
     except Exception:
@@ -1306,24 +1304,15 @@ def ensure_frontmatter_fields(
             data["title"] = standardized
             updated = True
 
-    title = data.get("title")
-    stripped_content = rest_of_content.lstrip()
-    if (
-        isinstance(title, str)
-        and title
-        and stripped_content.startswith("## Notes")
-        and not re.search(r"(?m)^#\s+", stripped_content)
-    ):
-        # Deliberately composing new content here, so the leading blank lines go
-        # rather than surviving between the heading and the body it introduces.
-        rest_of_content = f"\n# {title}\n\n{rest_of_content.lstrip()}"
+    repaired = add_missing_title_heading(rest_of_content, data.get("title"))
+    if repaired is not None:
+        rest_of_content = repaired
         updated = True
 
     if updated and not dry_run:
-        new_frontmatter = dump_frontmatter_yaml(data).strip()
         # The body goes back exactly as it was read - it carries its own leading
         # newlines, and stripping them was what cost an indented block its indent.
-        new_content = f"---\n{new_frontmatter}\n---\n{rest_of_content}"
+        new_content = render_book_note(data, rest_of_content)
         # Rewritten, never created: a note removed since it was read above - moved
         # in Obsidian while `cleanup` works through the Shelf - came back under
         # its old name through `write_note` (#128). Carrying the fingerprint of
@@ -1484,7 +1473,7 @@ def update_frontmatter_from_book(file_path: Path, book: BookCandidate) -> bool:
     frontmatter_yaml, rest_of_content = split
 
     try:
-        data = parse_frontmatter_yaml(frontmatter_yaml)
+        data = load_book_frontmatter(frontmatter_yaml)
         if not isinstance(data, dict):
             return False
     except Exception:
@@ -1503,17 +1492,9 @@ def update_frontmatter_from_book(file_path: Path, book: BookCandidate) -> bool:
             data[fm_field] = value
             updated = True
 
-    title = data.get("title")
-    stripped_content = rest_of_content.lstrip()
-    if (
-        isinstance(title, str)
-        and title
-        and stripped_content.startswith("## Notes")
-        and not re.search(r"(?m)^#\s+", stripped_content)
-    ):
-        # Deliberately composing new content here, so the leading blank lines go
-        # rather than surviving between the heading and the body it introduces.
-        rest_of_content = f"\n# {title}\n\n{rest_of_content.lstrip()}"
+    repaired = add_missing_title_heading(rest_of_content, data.get("title"))
+    if repaired is not None:
+        rest_of_content = repaired
         updated = True
 
     # Add description to body if missing
@@ -1527,10 +1508,9 @@ def update_frontmatter_from_book(file_path: Path, book: BookCandidate) -> bool:
         updated = True
 
     if updated:
-        new_frontmatter = dump_frontmatter_yaml(data).strip()
         # As in ensure_frontmatter_fields: the body carries its own leading
         # newlines, and stripping them cost an indented block its indent (#99).
-        new_content = f"---\n{new_frontmatter}\n---\n{rest_of_content}"
+        new_content = render_book_note(data, rest_of_content)
         # Rewritten, never created, and refused if the note was edited since it
         # was read, as in ensure_frontmatter_fields (#128, #132).
         rewrite_note(file_path, new_content, fingerprint)

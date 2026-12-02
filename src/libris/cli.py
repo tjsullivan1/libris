@@ -84,10 +84,10 @@ from .note_format import (
     MODELLED_FIELDS,
     STATUS_VALUES,
     InvalidFieldValue,
-    dump_frontmatter_yaml,
     escape_template_syntax,
+    load_book_frontmatter,
     normalize_field_value,
-    parse_frontmatter_yaml,
+    render_book_note,
     validate_field_value,
 )
 from .service import (
@@ -1045,7 +1045,7 @@ def _append_auto_enrich_note(
     split = split_frontmatter(content)
 
     if split is not None:
-        data = parse_frontmatter_yaml(split[0])
+        data = load_book_frontmatter(split[0])
         if isinstance(data, dict):
             tags = data.get("tags")
             if isinstance(tags, str):
@@ -1060,9 +1060,8 @@ def _append_auto_enrich_note(
                     tags.append("review")
             else:
                 data["tags"] = ["review"]
-            new_fm = dump_frontmatter_yaml(data).strip()
             # The body goes back as it was read, leading newlines and all (#99).
-            content = f"---\n{new_fm}\n---\n{split[1]}"
+            content = render_book_note(data, split[1])
 
     # Append the callout note to the body. The matched title is Google's, so it
     # is escaped as a description is (#231).

@@ -166,6 +166,60 @@ def dump_frontmatter_yaml(data: dict[str, Any]) -> str:
     )
 
 
+def load_book_frontmatter(text: str) -> Any:
+    """Read a Book Note's frontmatter into its fields.
+
+    The one door every Book Note's fields come in through (ADR 0028, ADR 0038).
+    `parse_frontmatter_yaml` beneath it only parses YAML; what a Book Note's
+    fields *mean* on disk - and, once the Shelf is in the OSK vault, how they
+    are spelled there - is decided here and nowhere else. A test holds every
+    other module to it.
+
+    Args:
+        text: The YAML between a Book Note's two `---` fences.
+
+    Returns:
+        Whatever the block holds. A Book Note's is a mapping, but a damaged note
+        can hold anything YAML expresses, so callers check before using it.
+
+    Raises:
+        yaml.YAMLError: If the block cannot be parsed.
+    """
+    return parse_frontmatter_yaml(text)
+
+
+def render_book_frontmatter(data: dict[str, Any]) -> str:
+    """Render a Book Note's fields as the YAML that sits between its fences.
+
+    The one door every Book Note's fields go out through (ADR 0031, ADR 0038),
+    and the counterpart of `load_book_frontmatter`.
+
+    Args:
+        data: The frontmatter mapping, in the order its fields are to appear.
+
+    Returns:
+        The YAML for between the `---` fences, ending in a newline.
+    """
+    return dump_frontmatter_yaml(data)
+
+
+def render_book_note(data: dict[str, Any], body: str) -> str:
+    """Render a whole Book Note: its frontmatter block, then its body.
+
+    The body is written exactly as given. A body carries its own leading
+    newlines, and a writer that tidied them cost an indented code block its
+    indent once already (#99).
+
+    Args:
+        data: The frontmatter mapping, in the order its fields are to appear.
+        body: Everything that follows the closing fence.
+
+    Returns:
+        The note's full text.
+    """
+    return f"---\n{render_book_frontmatter(data).strip()}\n---\n{body}"
+
+
 IDENTITY_FIELDS = ("libris_id", "title", "authors")
 BIBLIOGRAPHIC_FIELDS = (
     "isbn",
@@ -245,8 +299,19 @@ _DESCRIPTION_HEADING = re.compile(r"^#{1,6}[ \t]*Description[ \t]*$", re.MULTILI
 _CALLOUT_HEADING = re.compile(
     r"^>[ \t]*\[!abstract\]-?[ \t]*Description[ \t]*$", re.MULTILINE
 )
-_NOTES_HEADING = re.compile(r"^#{1,6}[ \t]*Notes[ \t]*$", re.MULTILINE)
+# The heading over the reader's own writing. Named once: two repair paths each
+# spelled it, and the body layout is about to change under them (ADR 0038).
+READER_SECTION = "Notes"
+READER_HEADING = f"## {READER_SECTION}"
+
+_NOTES_HEADING = re.compile(rf"^#{{1,6}}[ \t]*{READER_SECTION}[ \t]*$", re.MULTILINE)
 _H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+# Any H1 at all, however it is spaced, which is what the title repair asks:
+# whether the reader already has a top-level heading of their own.
+_ANY_H1 = re.compile(r"^#\s+", re.MULTILINE)
+# A description section from before descriptions moved into a callout (ADR 0009).
+# It ends at the next `###` heading, which is how that layout wrote sections.
+_LEGACY_DESCRIPTION_SECTION = re.compile(r"### Description\n.*?(?=\n###|\Z)", re.DOTALL)
 # A section ends at the next heading or a thematic break. merge.py joins bodies
 # with a "---" divider, and the reader's writing must not be swept into a blurb.
 _SECTION_BREAK = re.compile(r"^(?:#{1,6}[ \t]+\S|-{3,}[ \t]*$)", re.MULTILINE)
@@ -696,12 +761,79 @@ def render_body(title: str, prose: str, description: str | None) -> str:
     Returns:
         The body, ending in a single newline.
     """
-    sections = [f"# {title}", "## Notes"]
+    sections = [title_heading(title), READER_HEADING]
     if prose:
         sections.append(prose)
     if description:
         sections.append(render_description_callout(description))
     return "\n\n".join(sections) + "\n"
+
+
+def title_heading(title: str) -> str:
+    """The heading a Book Note's body opens with.
+
+    Args:
+        title: The book's title.
+
+    Returns:
+        The title written as an H1, which the linter reads (ADR 0012).
+    """
+    return f"# {title}"
+
+
+def add_missing_title_heading(body: str, title: object) -> str | None:
+    """Put the title heading above a body that opens with the reader's section.
+
+    A note whose body starts at the reader's heading with no H1 anywhere lost its
+    title heading somewhere, and the linter reads the first heading as the title
+    (ADR 0012). A body that already has an H1 is left alone, because that heading
+    may be the reader's own.
+
+    Args:
+        body: Everything after the closing frontmatter fence.
+        title: The note's `title` field, whatever it holds.
+
+    Returns:
+        The repaired body, or None when there is nothing to repair. The repair
+        composes the body afresh, so blank lines that opened it go rather than
+        sitting between the heading and what it introduces.
+    """
+    stripped = body.lstrip()
+    if (
+        isinstance(title, str)
+        and title
+        and stripped.startswith(READER_HEADING)
+        and not _ANY_H1.search(stripped)
+    ):
+        return f"\n{title_heading(title)}\n\n{stripped}"
+    return None
+
+
+def merge_bodies(primary_body: str, secondary_body: str) -> str:
+    """Combine the bodies of two Book Notes being merged into one.
+
+    The reader's writing from both survives. A description section in the layout
+    from before ADR 0009 is dropped from each, since it came from an API and not
+    from the reader.
+
+    Args:
+        primary_body: The body of the note that survives the merge.
+        secondary_body: The body of the note merged away.
+
+    Returns:
+        The combined body, with the secondary's writing below a marker.
+    """
+    primary = _LEGACY_DESCRIPTION_SECTION.sub("", primary_body).strip()
+    secondary = _LEGACY_DESCRIPTION_SECTION.sub("", secondary_body).strip()
+
+    if primary and secondary:
+        merged = f"{primary}\n\n---\n\n**Merged from duplicate entry:**\n\n{secondary}"
+    elif secondary:
+        merged = secondary
+    else:
+        merged = primary
+
+    return merged.strip()
 
 
 def has_title_heading(body: str) -> bool:

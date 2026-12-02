@@ -4,7 +4,6 @@ Book merge functionality for handling duplicate entries.
 Implements intelligent merging of two books with conflict detection and user-guided resolution.
 """
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,9 +21,10 @@ from .note_format import (
     MULTI_VALUED_FIELDS,
     READER_FIELDS,
     SUPERSEDED_IDS_FIELD,
-    dump_frontmatter_yaml,
+    merge_bodies,
     read_isbn,
     read_libris_ids,
+    render_book_note,
 )
 
 
@@ -52,34 +52,8 @@ def _extract_body_content(file_path: Path) -> str:
 
 
 def _merge_body_content(primary_body: str, secondary_body: str) -> str:
-    """
-    Merge body content from two books.
-
-    - Preserves all user notes from both files
-    - Skips generic "### Description" sections (these come from API, not user content)
-    - Ensures proper formatting
-    """
-    # Remove generic Description sections (these are auto-populated from API)
-    primary_cleaned = re.sub(
-        r"### Description\n.*?(?=\n###|\Z)", "", primary_body, flags=re.DOTALL
-    )
-    secondary_cleaned = re.sub(
-        r"### Description\n.*?(?=\n###|\Z)", "", secondary_body, flags=re.DOTALL
-    )
-
-    # Strip and combine
-    primary_cleaned = primary_cleaned.strip()
-    secondary_cleaned = secondary_cleaned.strip()
-
-    # Combine non-empty bodies
-    if primary_cleaned and secondary_cleaned:
-        merged = f"{primary_cleaned}\n\n---\n\n**Merged from duplicate entry:**\n\n{secondary_cleaned}"
-    elif secondary_cleaned:
-        merged = secondary_cleaned
-    else:
-        merged = primary_cleaned
-
-    return merged.strip()
+    """Combine two notes' bodies; the layout is note_format's to know (ADR 0038)."""
+    return merge_bodies(primary_body, secondary_body)
 
 
 def _resolve_field_value(
@@ -399,8 +373,7 @@ def write_merged_book(
         NoteChanged: If `expected_sha256` is given and the primary no longer
             matches it. Nothing is written, and callers delete no secondary.
     """
-    frontmatter_yaml = dump_frontmatter_yaml(merged_frontmatter).strip()
-    content = f"---\n{frontmatter_yaml}\n---\n{merged_body.lstrip()}"
+    content = render_book_note(merged_frontmatter, merged_body.lstrip())
     rewrite_note(primary_path, content, expected_sha256)
 
 
