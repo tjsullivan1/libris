@@ -96,7 +96,7 @@ _Avoid_: intent status, failure, error
 
 **Derived Field**:
 A field a write set that the caller did not name — the date stamped onto a Book Note when its
-Status moves to Read or Reading. Always reported back with the write, so a value nobody asked
+Status moves to Reading, Read or Abandoned. Always reported back with the write, so a value nobody asked
 for is never one nobody sees.
 _Avoid_: default, implicit field, side effect
 
@@ -113,20 +113,25 @@ _Avoid_: sharing
 ### Book fields
 
 **Status**:
-Where a book sits in the reading cycle: To Read, Reading, Read, or Not To Read.
+Where a book sits in the reading cycle: To Read, To Read Again, Reading, On Hold, Read,
+Abandoned, or Reference. Abandoned means started and given up; a book never started is not
+Abandoned.
 
-**Priority**: 
-How much a To Read book is wanted: Low, Medium, or High. Absent on books never triaged.
+**Priority**:
+How much a To Read book is wanted: 10 - Top, 20 - Very High, 30 - High, 40 - Medium, 50 - Low,
+or 60 - Very Low. 99 - TBD on a book never triaged: a value, not an absence.
 
-**Format**:
-The media the reader has a Book in - Physical, Ebook, or Audiobook. Several at once is normal:
-a book owned on paper and listened to as an audiobook is both. Reading state, not a property of
-the work or of any edition.
-_Avoid_: medium, edition, binding
+**Consumed Via**:
+How the reader read a Book - Physical, Ebook, or Audiobook. Several at once is normal: a book
+read partly on paper and partly by audiobook is both. Reading state, not ownership, and not a
+property of the work or of any edition.
+_Avoid_: format, formats (the editions owned), medium, edition, binding
 
-**Series**:
-A link to the note for the series a book belongs to. A relationship within the Vault, not a
-text label, and meaningless outside it.
+**Franchise**:
+The name of the one series a book belongs to. The Vault may show it as a link to that series'
+note; everywhere else it is the name alone. Wider universes and crossovers are related media,
+which Libris does not model.
+_Avoid_: series
 
 **Enrichment**:
 Filling a Book Note's metadata from a public book source. A note is unenriched when no
