@@ -76,7 +76,9 @@ Measured across the 3,104 Book Notes in Exocortex on 2026-12-01.
 `CONTEXT.md` follows: Format becomes Consumed Via, Series becomes Franchise.
 
 A test fails if any of the old names appears as a field name in `src/libris` or the extension,
-so the rename cannot leave a survivor.
+so the rename cannot leave a survivor. The one exemption is the migration's Exocortex reader,
+which has to name the old fields to read them; it is a single named boundary inside the
+migration, and the guard covers everything else in `migrate.py`.
 
 **`format` is `consumed_via`, not `formats`.** OSK has both. `formats` is the editions owned,
 limited to `Hardcover`, `Paperback`, `Ebook`, `Audiobook`, and feeds the ownership and wishlist
@@ -280,9 +282,15 @@ The command:
      in one April 2026 import. Zero meant unrated, not zero stars.
    - `Not To Read` becomes `Abandoned` (*The Goldfinch*, *The Motivation Hacker*). No
      `date_finished` is invented.
-   - An unset priority becomes `99 - TBD`.
+   - `Low`, `Medium` and `High` become `50 - Low`, `40 - Medium` and `30 - High` (886 notes),
+     and an unset priority becomes `99 - TBD`.
    - `[[null]]` authors are removed (3). A note left with no author is reported, not guessed at.
    - `rating: "2"` (one note, a quoted string) is read as 2.
+   - Every spelling of the old `Book` tag is dropped (`Book`, `book`, `[Book]`, as a list item).
+   - A series held as a one-item list (33 notes) becomes a single `franchise` value.
+
+   Links around names are not a clean-up: the comparison in step 6 reads `authors` and
+   `franchise` unlinked on both sides, as the OSK loader does.
 5. Dry run by default. Prints: notes moved, notes whose writing moved into Key ideas, values
    mapped per field, each clean-up, the three unparseable dates carried as text, notes refused
    and why.
