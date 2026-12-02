@@ -330,9 +330,17 @@ QUOTES_SECTION = (
 )
 _EMPTY_LIST_SECTIONS = ("## References\n-", "## Related\n-")
 
-_NOTES_HEADING = re.compile(
-    rf"^#{{1,6}}[ \t]*(?:{READER_SECTION}|{_LEGACY_READER_SECTION})[ \t]*(?:\n|\Z)",
-    re.MULTILINE,
+# The heading over the reader's section, and only that one: a `### Key ideas`
+# or a later `## Notes` the reader wrote is theirs. The legacy heading is
+# matched at any level, as the linter corrupted it to `# Notes` (ADR 0012).
+_READER_WRAPPER = re.compile(rf"^##[ \t]*{READER_SECTION}[ \t]*(?:\n|\Z)", re.MULTILINE)
+_LEGACY_READER_WRAPPER = re.compile(
+    rf"^#{{1,6}}[ \t]*{_LEGACY_READER_SECTION}[ \t]*(?:\n|\Z)", re.MULTILINE
+)
+# The Author(s) line, and an empty Link line, that open OSK's layout below its
+# H1. Only there: an Author(s) line the reader wrote further down is theirs.
+_OPENING_METADATA = re.compile(
+    r"\A[ \t\n]*- Author\(s\):[^\n]*(?:\n|\Z)(?:- Link:[ \t]*(?:\n|\Z))?(?:[ \t]*\n)*"
 )
 _BARE_DESCRIPTION_HEADING = re.compile(r"^##[ \t]+Description[ \t]*$", re.MULTILINE)
 _FIRST_SECTION = re.compile(r"^##[ \t]+\S", re.MULTILINE)
@@ -347,9 +355,6 @@ _SCAFFOLD = [
         re.MULTILINE,
     )
     for piece in (DESCRIPTION_HEADING, QUOTES_SECTION, *_EMPTY_LIST_SECTIONS)
-] + [
-    re.compile(r"^- Author\(s\):.*(?:\n|\Z)(?:[ \t]*\n)*", re.MULTILINE),
-    re.compile(r"^- Link:[ \t]*(?:\n|\Z)(?:[ \t]*\n)*", re.MULTILINE),
 ]
 _H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 # The line that opens or closes a fenced code block: three or more backticks or
@@ -825,9 +830,13 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         remainder = body[: heading.start()] + after[end:]
 
     prose = _strip_title_heading(remainder, titles)
+    prose = _OPENING_METADATA.sub("", prose, count=1)
     for scaffold in _SCAFFOLD:
         prose = _remove_outside_fences(scaffold, prose, count=1)
-    prose = _remove_outside_fences(_NOTES_HEADING, prose)
+    if _search_outside_fences(_READER_WRAPPER, prose) is not None:
+        prose = _remove_outside_fences(_READER_WRAPPER, prose, count=1)
+    else:
+        prose = _remove_outside_fences(_LEGACY_READER_WRAPPER, prose, count=1)
     return prose.strip(), (description or None)
 
 
@@ -941,7 +950,13 @@ def add_description_callout(body: str, description: str) -> str | None:
 
     heading = _search_outside_fences(_BARE_DESCRIPTION_HEADING, body)
     if heading is not None:
-        return f"{body[: heading.end()]}\n{callout}{body[heading.end() :]}"
+        rest = body[heading.end() :]
+        # Writing already under the heading is kept apart from the callout by
+        # a blank line, or the two would read as one callout. An empty section
+        # keeps its own spacing.
+        held = rest.startswith("\n") and rest[1:2] not in ("", "\n")
+        separator = "\n" if held else ""
+        return f"{body[: heading.end()]}\n{callout}{separator}{rest}"
 
     section = _search_outside_fences(_FIRST_SECTION, body)
     if section is not None:

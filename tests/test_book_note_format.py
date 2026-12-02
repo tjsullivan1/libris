@@ -401,3 +401,68 @@ def test_merging_keeps_a_legacy_description_heading_inside_fenced_code():
 
     # Then merging keeps the example whole
     assert merge_bodies(body, "") == body.strip()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # the layout before ADR 0038, where no Author(s) line is Libris's
+        "# Dune\n\n## Notes\n## References\n- Author(s): Ursula K. Le Guin\n"
+        "- Work: The Dispossessed\n",
+        # OSK's layout, with the reader's own attribution under Key ideas
+        "# Dune\n\n- Author(s): Frank Herbert\n- Link:\n\n## Key ideas\n"
+        "- Author(s): Ursula K. Le Guin\n",
+    ],
+)
+def test_an_author_line_the_reader_wrote_is_kept(body):
+    # When the reader's writing is separated from the blurb
+    prose, _ = split_body(body, ("Dune",))
+
+    # Then their attribution survives; only the layout's opening line is Libris's
+    assert "- Author(s): Ursula K. Le Guin" in prose
+    assert "Frank Herbert" not in prose
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "### Key ideas\nNested.",
+        "First.\n\n## Key ideas\nA second heading of my own.",
+        "Before.\n\n## Notes\nA notes section of my own.",
+    ],
+)
+def test_a_reader_heading_named_like_the_section_is_kept(prose):
+    # Given an OSK body whose reader wrote a heading named like their section
+    body = render_body("Dune", prose, None, ["Frank Herbert"])
+
+    # When the reader's writing is separated from the blurb
+    # Then only the layout's own heading goes
+    assert split_body(body, ("Dune",)) == (prose, None)
+
+
+def test_only_the_legacy_wrapper_heading_goes_from_an_old_note():
+    # Given a note in the old layout whose reader wrote a Notes subsection
+    body = "# Dune\n\n## Notes\n\nMine.\n\n### Notes\nMore.\n"
+
+    # Then the subsection survives
+    assert split_body(body, ("Dune",)) == ("Mine.\n\n### Notes\nMore.", None)
+
+
+def test_an_added_blurb_does_not_run_into_the_readers_blockquote():
+    # Given an OSK body whose reader put a quotation under Description
+    body = render_body("Dune", "", None, ["Frank Herbert"]).replace(
+        "## Description\n", "## Description\n> My own quotation.\n"
+    )
+
+    # When enrichment adds the blurb
+    enriched = add_description_callout(body, "A desert planet.")
+
+    # Then a blank line keeps them apart, so the quotation stays the reader's
+    assert enriched is not None
+    assert (
+        "> [!abstract]- Description\n> A desert planet.\n\n> My own quotation.\n"
+        in enriched
+    )
+    prose, description = split_body(enriched, ("Dune",))
+    assert description == "A desert planet."
+    assert "> My own quotation." in prose
