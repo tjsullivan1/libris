@@ -48,9 +48,10 @@ from .note_format import (
     READER_FIELDS,
     description_callout_lines,
     is_isbn10,
+    load_book_frontmatter,
     normalize_field_value,
-    parse_frontmatter_yaml,
     read_isbn,
+    title_heading,
     validate_field_value,
 )
 from .store import (
@@ -1654,7 +1655,7 @@ def _read_shelf(vault_path: Path) -> Iterator["_ShelfFile"]:
             continue
 
         try:
-            parsed = parse_frontmatter_yaml(split[0])
+            parsed = load_book_frontmatter(split[0])
         except yaml.YAMLError:
             parsed = None
 
@@ -1992,15 +1993,17 @@ def _proposed_body_repairs(
     frontmatter_yaml, body = split
 
     try:
-        data = parse_frontmatter_yaml(frontmatter_yaml)
+        data = load_book_frontmatter(frontmatter_yaml)
     except yaml.YAMLError:
         data = None
     title = data.get("title") if isinstance(data, dict) else None
     # The generated heading is the title written as a heading. Opening the note
     # does not make a heading one: a reader can open with their own (#129 third
     # review).
-    title_heading = (
-        f"# {title.strip()}" if isinstance(title, str) and title.strip() else None
+    generated_heading = (
+        title_heading(title.strip())
+        if isinstance(title, str) and title.strip()
+        else None
     )
 
     lines = body.splitlines()
@@ -2018,10 +2021,10 @@ def _proposed_body_repairs(
         occurrence = seen.get(line, 0)
         seen[line] = occurrence + 1
 
-        if index == opening and line == title_heading:
+        if index == opening and line == generated_heading:
             if source.title and fits_lost_characters(line[1:].strip(), source.title):
                 repairs.append(
-                    FieldRepair("body", line, f"# {source.title}", occurrence)
+                    FieldRepair("body", line, title_heading(source.title), occurrence)
                 )
             continue
 

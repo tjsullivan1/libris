@@ -3244,7 +3244,7 @@ def test_the_auto_enrich_callout_refuses_a_note_edited_while_it_was_written(
     path.write_text(
         "---\ntitle: Dune\ntags:\n  - book\n---\n\n## Notes\n", encoding="utf-8"
     )
-    real = cli_module.parse_frontmatter_yaml
+    real = cli_module.load_book_frontmatter
 
     def _edited_meanwhile(text):
         path.write_text(
@@ -3253,7 +3253,7 @@ def test_the_auto_enrich_callout_refuses_a_note_edited_while_it_was_written(
         )
         return real(text)
 
-    monkeypatch.setattr(cli_module, "parse_frontmatter_yaml", _edited_meanwhile)
+    monkeypatch.setattr(cli_module, "load_book_frontmatter", _edited_meanwhile)
 
     # When the callout is appended
     # Then it refuses, and the reader's writing survives. The callout is built
@@ -3283,7 +3283,7 @@ def test_auto_enrichment_counts_a_book_whose_callout_was_refused_as_enriched(
             BookCandidate(title="Dune", authors=["Frank Herbert"], isbn="9780441013593")
         ],
     )
-    real = cli_module.parse_frontmatter_yaml
+    real = cli_module.load_book_frontmatter
 
     def _edited_meanwhile(text):
         path.write_text(
@@ -3293,7 +3293,7 @@ def test_auto_enrichment_counts_a_book_whose_callout_was_refused_as_enriched(
         )
         return real(text)
 
-    monkeypatch.setattr(cli_module, "parse_frontmatter_yaml", _edited_meanwhile)
+    monkeypatch.setattr(cli_module, "load_book_frontmatter", _edited_meanwhile)
     unmatched: list[str] = []
 
     # When the book is auto-enriched

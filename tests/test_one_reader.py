@@ -146,3 +146,72 @@ def test_every_damage_check_is_named_in_the_test_that_guards_them(check):
     # list, and a check renamed or added without updating this is how the list
     # silently stops covering the module.
     assert f"def {check}(" in source
+
+
+# The plain YAML layer beneath the Book Note loader and renderer (ADR 0038).
+# Parsing or dumping a Book Note through it directly skips whatever the loader
+# and renderer know about how a field is written on disk - the same defect as a
+# tenth fence reader, one layer up.
+_PLAIN_YAML = frozenset({"parse_frontmatter_yaml", "dump_frontmatter_yaml"})
+
+# `note_format` defines both layers. `migrate` reads the Shelf as it was before
+# a migration, which is precisely what the loader must not know about.
+_MAY_USE_PLAIN_YAML = frozenset({"note_format.py", "migrate.py"})
+
+
+def _plain_yaml_uses(source: str) -> list[str]:
+    """Find every reference to the plain YAML layer in a module.
+
+    A reference, not a call: importing the name, aliasing it, or passing it as
+    a callback all reach the plain layer without a call at the point of use.
+
+    Args:
+        source: A module's source.
+
+    Returns:
+        A description of each reference, empty when there are none.
+    """
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.alias) and node.name.split(".")[-1] in _PLAIN_YAML:
+            found.append(f"line {node.lineno}: imports {node.name}")
+        elif isinstance(node, ast.Name) and node.id in _PLAIN_YAML:
+            found.append(f"line {node.lineno}: uses {node.id}")
+        elif isinstance(node, ast.Attribute) and node.attr in _PLAIN_YAML:
+            found.append(f"line {node.lineno}: uses {node.attr}")
+    return found
+
+
+def test_a_book_note_is_parsed_and_rendered_only_through_its_own_loader():
+    # Given every module but the two allowed the plain YAML layer
+    offenders = []
+    for name, source in _module_sources().items():
+        if name in _MAY_USE_PLAIN_YAML:
+            continue
+        offenders.extend(f"{name}:{where}" for where in _plain_yaml_uses(source))
+
+    # Then none reaches past the Book Note loader and renderer. Use
+    # `note_format.load_book_frontmatter` to read fields and
+    # `note_format.render_book_note` to write a note back out.
+    assert offenders == [], "; ".join(offenders)
+
+
+def test_only_note_format_names_the_readers_own_section():
+    # Given every module but the one that owns the body layout
+    offenders = []
+    for name, source in _module_sources().items():
+        if name == "note_format.py":
+            continue
+        for node in ast.walk(ast.parse(source)):
+            # The heading itself, as a value code compares or writes. Prose that
+            # mentions it in a docstring is not layout knowledge.
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value.strip() == "## Notes"
+            ):
+                offenders.append(f"{name}:line {node.lineno}")
+
+    # Then the heading over the reader's writing is spelled in one place. Two
+    # repair paths each spelled it, and ADR 0038 changes it.
+    assert offenders == [], "; ".join(offenders)
