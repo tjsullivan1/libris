@@ -347,11 +347,12 @@ _FIRST_SECTION = re.compile(r"^##[ \t]+\S", re.MULTILINE)
 # The parts of OSK's layout that hold nothing of the reader's: Libris writes
 # them, or they are still empty. Each is taken with the blank lines after it.
 # A section is scaffolding only when the scaffold is all it holds - up to the
-# next heading or the end - so a References list with an entry, Quotes the
-# reader added under the query, or a Link they filled in, are theirs and stay.
+# next heading at its own level or above, or the end - so a References list
+# with an entry or a `### Articles` of its own, Quotes the reader added under
+# the query, or a Link they filled in, are theirs and stay.
 _SCAFFOLD = [
     re.compile(
-        rf"^{re.escape(piece)}[ \t]*(?:\n[ \t]*)*(?:\n(?=#{{1,6}}[ \t])|\Z)",
+        rf"^{re.escape(piece)}[ \t]*(?:\n[ \t]*)*(?:\n(?=#{{1,2}}[ \t])|\Z)",
         re.MULTILINE,
     )
     for piece in (DESCRIPTION_HEADING, QUOTES_SECTION, *_EMPTY_LIST_SECTIONS)
@@ -830,7 +831,8 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         remainder = body[: heading.start()] + after[end:]
 
     prose = _strip_title_heading(remainder, titles)
-    prose = _OPENING_METADATA.sub("", prose, count=1)
+    if _opens_with_title_heading(remainder, titles):
+        prose = _OPENING_METADATA.sub("", prose, count=1)
     for scaffold in _SCAFFOLD:
         prose = _remove_outside_fences(scaffold, prose, count=1)
     if _search_outside_fences(_READER_WRAPPER, prose) is not None:
@@ -838,6 +840,24 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
     else:
         prose = _remove_outside_fences(_LEGACY_READER_WRAPPER, prose, count=1)
     return prose.strip(), (description or None)
+
+
+def _opens_with_title_heading(text: str, titles: tuple[str, ...]) -> bool:
+    """Whether a body opens with its title as H1, as OSK's layout does.
+
+    Only then is an Author(s) line straight below it Libris's. A heading the
+    linter leaked (`# Notes`) opens a note in the old layout, where every
+    Author(s) line is the reader's.
+
+    Args:
+        text: The note content with any description already removed.
+        titles: Headings that count as the note's own title heading.
+
+    Returns:
+        True when the first line is an H1 naming the title.
+    """
+    match = _H1.match(text.lstrip("\n"))
+    return match is not None and match.group(1).strip() in titles
 
 
 def _strip_title_heading(text: str, titles: tuple[str, ...]) -> str:
@@ -919,7 +939,9 @@ def render_body(
         description_section += "\n" + render_description_callout(description)
     reader_section = READER_HEADING + (f"\n{prose}" if prose else "")
     sections = [
-        title_heading(title),
+        # Escaped as the authors are: a title can come from an override as
+        # well as the catalogue (#231).
+        title_heading(escape_template_syntax(title)),
         f"{author_line}\n{_EMPTY_LINK_LINE}",
         description_section,
         QUOTES_SECTION,

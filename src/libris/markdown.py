@@ -370,7 +370,12 @@ def create_book_note(
             validate_field_value(key, value)
             frontmatter[key] = value
 
-    body = render_body(book.title, "", book.description, book.authors)
+    # From the frontmatter as written, overrides and all, so the H1 and the
+    # Author(s) line say what the YAML says.
+    written = BookNote(path=file_path, frontmatter=frontmatter)
+    body = render_body(
+        written.title or book.title, "", book.description, written.authors
+    )
     create_note(file_path, render_book_note(frontmatter, "\n" + body))
     return file_path
 

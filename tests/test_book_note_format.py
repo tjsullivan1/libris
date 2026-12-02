@@ -306,6 +306,23 @@ def test_a_new_book_note_on_disk_has_osks_layout(tmp_path):
     assert split[1] == "\n" + _OSK_BODY
 
 
+def test_a_new_notes_heading_and_authors_follow_its_overrides(tmp_path):
+    # Given a catalogue result someone corrects as they add it
+    book = BookCandidate(title="Dune (Deluxe)", authors=["F. Herbert"])
+
+    # When its note is created with the corrections
+    path = create_book_note(
+        book,
+        tmp_path,
+        overrides={"title": "Dune", "authors": ["Frank Herbert"]},
+    )
+
+    # Then the body says what the frontmatter says
+    split = split_frontmatter(path.read_text(encoding="utf-8"))
+    assert split is not None
+    assert split[1].startswith("\n# Dune\n\n- Author(s): Frank Herbert\n")
+
+
 def test_re_enriching_changes_only_the_callout(tmp_path):
     # Given an OSK note with no blurb yet, whose reader wrote Key ideas and an
     # OSK skill added a postmortem before References
@@ -342,6 +359,15 @@ def test_re_enriching_changes_only_the_callout(tmp_path):
             "ASC\n```\n",
             "## Quotes\n```dataview\nLIST FROM #type/quote AND [[]] SORT file.name "
             "ASC\n```\n> Fear is the mind-killer.\n",
+        ),
+        # a subsection of the reader's own is the section's, not the end of it
+        ("## References\n-\n", "## References\n-\n\n### Articles\n- [[Source]]\n"),
+        ("## Related\n-\n", "## Related\n-\n### Universes\n- [[Dune]]\n"),
+        (
+            "## Quotes\n```dataview\nLIST FROM #type/quote AND [[]] SORT file.name "
+            "ASC\n```\n",
+            "## Quotes\n```dataview\nLIST FROM #type/quote AND [[]] SORT file.name "
+            "ASC\n```\n\n### Favourites\n> Fear is the mind-killer.\n",
         ),
     ],
 )
@@ -412,6 +438,9 @@ def test_merging_keeps_a_legacy_description_heading_inside_fenced_code():
         # OSK's layout, with the reader's own attribution under Key ideas
         "# Dune\n\n- Author(s): Frank Herbert\n- Link:\n\n## Key ideas\n"
         "- Author(s): Ursula K. Le Guin\n",
+        # an old note opening with a heading the linter leaked, not the title:
+        # the line below it is the reader's
+        "# Notes\n\n- Author(s): Ursula K. Le Guin\n- Work: The Dispossessed\n",
     ],
 )
 def test_an_author_line_the_reader_wrote_is_kept(body):
