@@ -287,7 +287,7 @@ def plan_note_migration(path: Path) -> NoteMigration:
         warnings.append("no title; body left alone")
         new_body = body
     else:
-        new_body = render_body(title, prose, description)
+        new_body = render_body(title, prose, description, note.authors)
         if not has_title_heading(body):
             changes.append("added H1")
         if description and not has_description_callout(body):

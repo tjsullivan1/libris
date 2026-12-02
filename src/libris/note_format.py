@@ -338,16 +338,103 @@ _BARE_DESCRIPTION_HEADING = re.compile(r"^##[ \t]+Description[ \t]*$", re.MULTIL
 _FIRST_SECTION = re.compile(r"^##[ \t]+\S", re.MULTILINE)
 # The parts of OSK's layout that hold nothing of the reader's: Libris writes
 # them, or they are still empty. Each is taken with the blank lines after it.
-# A Link the reader filled in, or a References list with an entry, is theirs
-# and stays.
+# A section is scaffolding only when the scaffold is all it holds - up to the
+# next heading or the end - so a References list with an entry, Quotes the
+# reader added under the query, or a Link they filled in, are theirs and stay.
 _SCAFFOLD = [
-    re.compile(rf"^{re.escape(piece)}[ \t]*(?:\n|\Z)(?:[ \t]*\n)*", re.MULTILINE)
+    re.compile(
+        rf"^{re.escape(piece)}[ \t]*(?:\n[ \t]*)*(?:\n(?=#{{1,6}}[ \t])|\Z)",
+        re.MULTILINE,
+    )
     for piece in (DESCRIPTION_HEADING, QUOTES_SECTION, *_EMPTY_LIST_SECTIONS)
 ] + [
     re.compile(r"^- Author\(s\):.*(?:\n|\Z)(?:[ \t]*\n)*", re.MULTILINE),
     re.compile(r"^- Link:[ \t]*(?:\n|\Z)(?:[ \t]*\n)*", re.MULTILINE),
 ]
 _H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+# The line that opens or closes a fenced code block: three or more backticks or
+# tildes, indented at most three spaces.
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _fenced_lines(lines: list[str]) -> set[int]:
+    """Which lines sit inside a fenced code block, its fences included.
+
+    A heading or callout inside a reader's code example is text, not structure,
+    and every search of a body for its layout must look past it.
+
+    Args:
+        lines: The body's lines.
+
+    Returns:
+        The indices of every line inside a fence. An unclosed fence runs to
+        the end, as Markdown renders it.
+    """
+    fenced: set[int] = set()
+    opening: str | None = None
+    for index, line in enumerate(lines):
+        match = _FENCE.match(line)
+        if opening is None:
+            if match:
+                opening = match.group(1)
+                fenced.add(index)
+            continue
+        fenced.add(index)
+        if (
+            match
+            and match.group(1)[0] == opening[0]
+            and len(match.group(1)) >= len(opening)
+            and not line.strip().strip(opening[0])
+        ):
+            opening = None
+    return fenced
+
+
+def _search_outside_fences(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """The first match of a pattern that does not start inside fenced code.
+
+    Args:
+        pattern: A MULTILINE pattern over the body.
+        text: The body, or part of it.
+
+    Returns:
+        The match, or None when every match is inside a fence or there is none.
+    """
+    lines = text.splitlines(keepends=True)
+    fenced = _fenced_lines([line.rstrip("\r\n") for line in lines])
+    starts = []
+    offset = 0
+    for line in lines:
+        starts.append(offset)
+        offset += len(line)
+    for match in pattern.finditer(text):
+        line_index = sum(1 for start in starts if start <= match.start()) - 1
+        if line_index not in fenced:
+            return match
+    return None
+
+
+def _remove_outside_fences(pattern: re.Pattern[str], text: str, count: int = 0) -> str:
+    """Remove matches of a pattern, leaving any inside fenced code alone.
+
+    Args:
+        pattern: A MULTILINE pattern over the body.
+        text: The body, or part of it.
+        count: The most matches to remove; 0 removes them all.
+
+    Returns:
+        The text without those matches.
+    """
+    removed = 0
+    while count == 0 or removed < count:
+        match = _search_outside_fences(pattern, text)
+        if match is None or match.end() == match.start():
+            break
+        text = text[: match.start()] + text[match.end() :]
+        removed += 1
+    return text
+
+
 # Any H1 at all, however it is spaced, which is what the title repair asks:
 # whether the reader already has a top-level heading of their own.
 _ANY_H1 = re.compile(r"^#\s+", re.MULTILINE)
@@ -722,8 +809,8 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
     description: str | None = None
     remainder = body
 
-    callout = _CALLOUT_HEADING.search(body)
-    heading = _DESCRIPTION_HEADING.search(body)
+    callout = _search_outside_fences(_CALLOUT_HEADING, body)
+    heading = _search_outside_fences(_DESCRIPTION_HEADING, body)
 
     if callout is not None:
         after = body[callout.end() :]
@@ -732,15 +819,15 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         remainder = body[: callout.start()] + rest
     elif heading is not None:
         after = body[heading.end() :]
-        section_break = _SECTION_BREAK.search(after)
+        section_break = _search_outside_fences(_SECTION_BREAK, after)
         end = section_break.start() if section_break else len(after)
         description = after[:end].strip()
         remainder = body[: heading.start()] + after[end:]
 
     prose = _strip_title_heading(remainder, titles)
     for scaffold in _SCAFFOLD:
-        prose = scaffold.sub("", prose, count=1)
-    prose = _NOTES_HEADING.sub("", prose)
+        prose = _remove_outside_fences(scaffold, prose, count=1)
+    prose = _remove_outside_fences(_NOTES_HEADING, prose)
     return prose.strip(), (description or None)
 
 
@@ -852,11 +939,11 @@ def add_description_callout(body: str, description: str) -> str | None:
         return None
     callout = render_description_callout(description)
 
-    heading = _BARE_DESCRIPTION_HEADING.search(body)
+    heading = _search_outside_fences(_BARE_DESCRIPTION_HEADING, body)
     if heading is not None:
         return f"{body[: heading.end()]}\n{callout}{body[heading.end() :]}"
 
-    section = _FIRST_SECTION.search(body)
+    section = _search_outside_fences(_FIRST_SECTION, body)
     if section is not None:
         start = section.start()
         return f"{body[:start]}{DESCRIPTION_HEADING}\n{callout}\n\n{body[start:]}"
@@ -899,7 +986,7 @@ def add_missing_title_heading(body: str, title: object) -> str | None:
         isinstance(title, str)
         and title
         and stripped.startswith((_AUTHOR_LINE_PREFIX, f"## {_LEGACY_READER_SECTION}"))
-        and not _ANY_H1.search(stripped)
+        and _search_outside_fences(_ANY_H1, stripped) is None
     ):
         return f"\n{title_heading(title)}\n\n{stripped}"
     return None
@@ -919,8 +1006,10 @@ def merge_bodies(primary_body: str, secondary_body: str) -> str:
     Returns:
         The combined body, with the secondary's writing below a marker.
     """
-    primary = _LEGACY_DESCRIPTION_SECTION.sub("", primary_body).strip()
-    secondary = _LEGACY_DESCRIPTION_SECTION.sub("", secondary_body).strip()
+    primary = _remove_outside_fences(_LEGACY_DESCRIPTION_SECTION, primary_body).strip()
+    secondary = _remove_outside_fences(
+        _LEGACY_DESCRIPTION_SECTION, secondary_body
+    ).strip()
 
     if primary and secondary:
         merged = f"{primary}\n\n---\n\n**Merged from duplicate entry:**\n\n{secondary}"
@@ -941,7 +1030,7 @@ def has_title_heading(body: str) -> bool:
     Returns:
         True when an H1 is present anywhere in the body.
     """
-    return _H1.search(body) is not None
+    return _search_outside_fences(_H1, body) is not None
 
 
 def has_description_callout(body: str) -> bool:
@@ -953,7 +1042,7 @@ def has_description_callout(body: str) -> bool:
     Returns:
         True when the callout is present.
     """
-    return _CALLOUT_HEADING.search(body) is not None
+    return _search_outside_fences(_CALLOUT_HEADING, body) is not None
 
 
 def description_callout_lines(body: str) -> set[int]:
@@ -973,8 +1062,9 @@ def description_callout_lines(body: str) -> set[int]:
         heading excluded. Empty when the note carries no description callout.
     """
     lines = body.splitlines()
+    fenced = _fenced_lines(lines)
     for heading_index, line in enumerate(lines):
-        if _CALLOUT_HEADING.match(line):
+        if heading_index not in fenced and _CALLOUT_HEADING.match(line):
             break
     else:
         return set()

@@ -17,6 +17,9 @@ from libris.note_format import (
     READER_HEADING,
     add_description_callout,
     add_missing_title_heading,
+    description_callout_lines,
+    has_description_callout,
+    has_title_heading,
     load_book_frontmatter,
     merge_bodies,
     render_body,
@@ -327,3 +330,74 @@ def test_re_enriching_changes_only_the_callout(tmp_path):
     assert split[1] == "\n" + body.replace(
         "## Description\n", f"## Description\n{callout}"
     )
+
+
+@pytest.mark.parametrize(
+    ("placeholder", "filled"),
+    [
+        ("## References\n-\n", "## References\n-\n- [[Children of Dune]]\n"),
+        ("## Related\n-\n", "## Related\n-\n- [[Foundation]]\n"),
+        (
+            "## Quotes\n```dataview\nLIST FROM #type/quote AND [[]] SORT file.name "
+            "ASC\n```\n",
+            "## Quotes\n```dataview\nLIST FROM #type/quote AND [[]] SORT file.name "
+            "ASC\n```\n> Fear is the mind-killer.\n",
+        ),
+    ],
+)
+def test_a_section_the_reader_added_to_keeps_its_heading(placeholder, filled):
+    # Given an OSK body where the reader wrote below a section's placeholder
+    body = _OSK_BODY.replace(placeholder, filled)
+    assert body != _OSK_BODY
+
+    # When the reader's writing is separated from the blurb
+    prose, _ = split_body(body, ("Dune",))
+
+    # Then the section goes with its heading, not loose into Key ideas
+    assert prose == filled.strip()
+
+
+_FENCED_EXAMPLE = (
+    "```markdown\n## Description\n> [!abstract]- Description\n> An example.\n```\n"
+)
+
+
+def test_enrichment_looks_past_a_heading_inside_fenced_code():
+    # Given a note in the old layout whose reader quoted a layout in a code block
+    body = f"# Dune\n\n## Notes\n\n{_FENCED_EXAMPLE}"
+
+    # When enrichment adds the blurb
+    enriched = add_description_callout(body, "A desert planet.")
+
+    # Then the example is untouched and the callout goes above the real section
+    assert enriched == (
+        "# Dune\n\n## Description\n> [!abstract]- Description\n> A desert planet."
+        f"\n\n## Notes\n\n{_FENCED_EXAMPLE}"
+    )
+
+
+def test_a_callout_inside_fenced_code_is_not_the_notes_callout():
+    # Given a body whose only callout is inside a reader's code example
+    body = f"# Dune\n\n## Key ideas\n{_FENCED_EXAMPLE}"
+
+    # Then nothing reads it as the description
+    assert not has_description_callout(body)
+    assert description_callout_lines(body) == set()
+    assert split_body(body, ("Dune",)) == (_FENCED_EXAMPLE.strip(), None)
+
+
+def test_an_h1_inside_fenced_code_does_not_block_the_title_repair():
+    # Given a body that lost its title, whose only H1 is in a code example
+    body = "- Author(s): Frank Herbert\n\n## Key ideas\n```\n# not a heading\n```\n"
+
+    # Then the title heading is still restored
+    assert not has_title_heading(body)
+    assert add_missing_title_heading(body, "Dune") == f"\n# Dune\n\n{body}"
+
+
+def test_merging_keeps_a_legacy_description_heading_inside_fenced_code():
+    # Given a body whose reader quoted the pre-ADR 0009 layout in a code block
+    body = "## Notes\n\n```\n### Description\nan example\n```\n"
+
+    # Then merging keeps the example whole
+    assert merge_bodies(body, "") == body.strip()
