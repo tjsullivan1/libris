@@ -5,6 +5,7 @@ Today they change nothing, and these tests hold them to that: a note read and
 written back through them is the note that was there.
 """
 
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -25,9 +26,11 @@ from libris.note_format import (
     has_title_heading,
     load_book_frontmatter,
     merge_bodies,
+    mint_libris_id,
     render_body,
     render_book_frontmatter,
     render_book_note,
+    render_description_callout,
     split_body,
     title_heading,
     validate_field_value,
@@ -849,3 +852,119 @@ def test_an_added_blurb_does_not_run_into_the_readers_blockquote():
     prose, description = split_body(enriched, ("Dune",))
     assert description == "A desert planet."
     assert "> My own quotation." in prose
+
+
+# --- Libris IDs (moved from test_migrate.py, #247) ---
+
+
+def test_libris_ids_sort_in_the_order_books_were_added():
+    # Given two books added years apart
+    early = mint_libris_id(date(2019, 3, 12))
+    late = mint_libris_id(date(2026, 5, 7))
+
+    # When their IDs are compared as strings
+    # Then the earlier book sorts first
+    assert early < late
+
+
+def test_libris_id_accepts_an_iso_string():
+    # Given a date_added that YAML left as a string
+    minted = mint_libris_id("2019-03-12")
+
+    # Then it is a well-formed ULID
+    assert len(minted) == 26
+
+
+def test_libris_id_falls_back_when_the_date_is_unusable():
+    # Given notes with no usable date_added
+    # Then an ID is still minted for each, and they differ
+    assert len(mint_libris_id(None)) == 26
+    assert len(mint_libris_id("not a date")) == 26
+    assert mint_libris_id(None) != mint_libris_id(None)
+
+
+# --- Bodies, read from the layout before ADR 0038 (from test_migrate.py, #247) ---
+
+
+def test_description_below_the_notes_heading_is_separated():
+    # Given the shape most notes have
+    prose, description = split_body(
+        "# Dune\n\n## Notes\n\nmy prose\n\n### Description\nblurb\n", ("Dune",)
+    )
+
+    # Then the reader's prose and the blurb are told apart
+    assert prose == "my prose"
+    assert description == "blurb"
+
+
+def test_description_above_the_notes_heading_does_not_swallow_prose():
+    # Given a note where the description comes first
+    prose, description = split_body(
+        "# Dune\n\n### Description\nblurb\n\n# Notes\n\nmy prose\n", ("Dune",)
+    )
+
+    # Then the description stops at the next heading
+    assert prose == "my prose"
+    assert description == "blurb"
+
+
+def test_merged_content_is_prose_not_blurb():
+    # Given a note that merge.py joined with a thematic break
+    prose, description = split_body(
+        "# Dune\n\n### Description\nblurb\n\n---\n\n"
+        "**Merged from duplicate entry:**\n\nnotes from the other copy\n"
+    )
+
+    # Then the reader's writing is kept out of the description
+    assert description == "blurb"
+    assert "notes from the other copy" in prose
+
+
+def test_an_already_migrated_body_reads_back_unchanged():
+    # Given a body in the shape the migration produces
+    prose, description = split_body(
+        "# Dune\n\n## Notes\n\nmy prose\n\n> [!abstract]- Description\n> blurb\n> more\n",
+        ("Dune",),
+    )
+
+    # Then it round-trips, so the migration is safe to run twice
+    assert prose == "my prose"
+    assert description == "blurb\nmore"
+
+
+def test_callout_quotes_every_line_including_blank_ones():
+    # Given a description with a paragraph break
+    rendered = render_description_callout("first\n\nsecond")
+
+    # Then every line is quoted and the callout is collapsed
+    assert rendered == "> [!abstract]- Description\n> first\n>\n> second"
+
+
+def test_a_heading_the_reader_wrote_is_not_mistaken_for_the_title():
+    # Given a note opening with the reader's own H1
+    prose, _ = split_body(
+        "# Notes from GetAbstract\n\nthe seven habits are:\n", ("The 7 Habits",)
+    )
+
+    # Then it survives, because it does not name the title
+    assert prose.startswith("# Notes from GetAbstract")
+
+
+def test_a_heading_further_down_the_note_is_never_consumed():
+    # Given a contents list above the reader's first heading
+    prose, _ = split_body(
+        "- [[#General]]\n- [[#Healthy]]\n\n# General\n\nsome content\n",
+        ("Tools of Titans",),
+    )
+
+    # Then nothing is stripped, because no title heading leads the body
+    assert "# General" in prose
+    assert "[[#Healthy]]" in prose
+
+
+def test_a_leaked_heading_is_consumed_even_without_a_title():
+    # Given a note whose H1 the linter replaced with the Notes heading
+    prose, _ = split_body("# Notes\n\nmy prose\n", ())
+
+    # Then it is removed, since it was never the reader's
+    assert prose == "my prose"

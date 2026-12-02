@@ -2054,46 +2054,6 @@ def test_autoenrich_reports_a_note_removed_while_it_ran_and_carries_on(
     assert "Skipped (already complete): 0" in result.output
 
 
-def test_migrate_reports_notes_it_could_not_write(monkeypatch, tmp_path):
-    # Given two notes due a migration, one removed after it was planned
-    vault = tmp_path / "shelf"
-    vault.mkdir()
-    for name in ("Gone.md", "Kept.md"):
-        (vault / name).write_text(
-            "---\ntitle: A Book\nStatus: Read\n---\n\n## Notes\n", encoding="utf-8"
-        )
-    monkeypatch.setattr("libris.cli.get_vault_path", lambda: vault)
-
-    def _confirm(_message, **_kwargs):
-        class _Answer:
-            def ask(self):
-                return True
-
-        return _Answer()
-
-    monkeypatch.setattr("questionary.confirm", _confirm)
-
-    from libris import cli as cli_module
-
-    real_apply = cli_module.apply_migration
-
-    def _one_removed(plans):
-        (vault / "Gone.md").unlink()
-        return real_apply(plans)
-
-    monkeypatch.setattr("libris.cli.apply_migration", _one_removed)
-
-    # When the migration is applied
-    result = runner.invoke(app, ["migrate", "--apply"])
-
-    # Then it says one note could not be written, rather than counting a note it
-    # brought back from its plan (#128)
-    assert result.exit_code == 0, result.output
-    assert "Migrated 1 notes." in result.output
-    assert "1 could not be written" in result.output
-    assert not (vault / "Gone.md").exists()
-
-
 def test_merge_keeps_the_secondary_when_the_primary_is_removed_mid_merge(
     monkeypatch, tmp_path
 ):
@@ -3311,44 +3271,6 @@ def test_auto_enrichment_counts_a_book_whose_callout_was_refused_as_enriched(
     assert "Typed in Obsidian." in path.read_text(encoding="utf-8")
 
 
-def test_migrate_reports_notes_edited_since_they_were_planned(monkeypatch, tmp_path):
-    # Given two notes due a migration, one edited while the reader read the diffs
-    vault = tmp_path / "shelf"
-    vault.mkdir()
-    for name in ("Edited.md", "Kept.md"):
-        (vault / name).write_text(
-            "---\ntitle: A Book\nStatus: Read\n---\n\n## Notes\n", encoding="utf-8"
-        )
-    monkeypatch.setattr("libris.cli.get_vault_path", lambda: vault)
-
-    def _confirm(_message, **_kwargs):
-        class _Answer:
-            def ask(self):
-                # Answered after the plans were made, which is where the reader's
-                # own edit lands: the migration waits here.
-                (vault / "Edited.md").write_text(
-                    "---\ntitle: A Book\nStatus: Read\n---\n\n## Notes\n"
-                    "\nTyped in Obsidian.\n",
-                    encoding="utf-8",
-                )
-                return True
-
-        return _Answer()
-
-    monkeypatch.setattr("questionary.confirm", _confirm)
-
-    # When the migration is applied
-    result = runner.invoke(app, ["migrate", "--apply"])
-
-    # Then the edited note keeps its edit and is counted as changed since it was
-    # planned - not overwritten with text worked out before the edit, and not
-    # reported as moved or removed, which it was not (#132)
-    assert result.exit_code == 0, result.output
-    assert "Migrated 1 notes." in result.output
-    assert "1 changed since" in result.output
-    assert "Typed in Obsidian." in (vault / "Edited.md").read_text(encoding="utf-8")
-
-
 def test_merge_keeps_both_notes_when_the_primary_is_edited_mid_merge(
     monkeypatch, tmp_path
 ):
@@ -3752,7 +3674,7 @@ def test_sync_names_a_note_it_could_not_push_and_fails(monkeypatch, tmp_path):
     # Then the rest go up, the missing one is named, and the exit says so
     assert list(books.items) == ["01D"]
     assert "nameless.md" in result.output
-    assert "libris migrate" in result.output
+    assert "libris cleanup" in result.output
     assert _stopped_cleanly(result)
 
 

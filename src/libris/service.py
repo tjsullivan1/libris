@@ -9,12 +9,12 @@ adapter decides what a failure looks like on the wire.
 import hashlib
 import math
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import yaml
 
@@ -1590,7 +1590,9 @@ class _ShelfFile:
         return recovered
 
 
-def _read_shelf(vault_path: Path) -> Iterator["_ShelfFile"]:
+def _read_shelf(
+    vault_path: Path, load: Callable[[str], Any] = load_book_frontmatter
+) -> Iterator["_ShelfFile"]:
     """Read every file on the Shelf, damaged ones included (ADR 0028).
 
     `index_for` cannot be used for this. It drops a note whose frontmatter will
@@ -1600,6 +1602,9 @@ def _read_shelf(vault_path: Path) -> Iterator["_ShelfFile"]:
 
     Args:
         vault_path: The Shelf to read.
+        load: What reads a note's frontmatter text into its fields. The Book
+            Note loader; `migrate osk` passes plain YAML instead, as it reads
+            notes from before the loader's vocabulary (ADR 0038).
 
     Yields:
         One `_ShelfFile` per file, in the order `list_books` gives.
@@ -1661,7 +1666,7 @@ def _read_shelf(vault_path: Path) -> Iterator["_ShelfFile"]:
             continue
 
         try:
-            parsed = load_book_frontmatter(split[0])
+            parsed = load(split[0])
         except yaml.YAMLError:
             parsed = None
 

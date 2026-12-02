@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from libris import markdown
+from libris import markdown, migrate
 from libris.api import BookCandidate
 from libris.cli import app
 from libris.markdown import (
@@ -246,73 +246,91 @@ def test_doctor_names_a_note_it_could_not_read(shelf, lock_note):
     assert "Nothing on the Shelf needs a decision" not in result.output
 
 
-# --- `libris migrate` ---
+# --- `libris migrate osk` ---
 
 
-def _confirm_yes(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "questionary.confirm",
-        lambda *a, **k: type("A", (), {"ask": lambda self: True})(),
+def _exocortex_note(folder: Path, name: str) -> Path:
+    """A Book Note in the Exocortex shape, which `migrate osk` converts."""
+    path = folder / name
+    path.write_text(
+        f"---\ntitle: {path.stem}\nauthors:\n  - A\ntags: Book\n---\n\n"
+        f"# {path.stem}\n\n## Notes\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.fixture
+def migration(tmp_path) -> tuple[Path, Path]:
+    """An Exocortex folder holding two notes, and an empty folder in a vault."""
+    source = tmp_path / "Exocortex"
+    source.mkdir()
+    _exocortex_note(source, "A Locked.md")
+    _exocortex_note(source, "B Kept.md")
+    target = tmp_path / "OSK" / "Book notes"
+    (tmp_path / "OSK" / ".obsidian").mkdir(parents=True)
+    target.mkdir()
+    return source, target
+
+
+def _migrate_osk(source: Path, target: Path):
+    return runner.invoke(
+        app, ["migrate", "osk", "--from", str(source), "--to", str(target), "--apply"]
     )
 
 
-def test_migrate_plans_around_a_note_it_could_not_read(shelf, monkeypatch, lock_note):
-    # Given two notes due a migration, the first of them locked
-    locked = _legacy_note(shelf, "A Locked.md")
-    kept = _legacy_note(shelf, "B Kept.md")
-    before = locked.read_bytes()
-    _confirm_yes(monkeypatch)
-    lock_note(locked, reads=True)
+def test_migrate_osk_refuses_a_note_it_could_not_read(migration, lock_note):
+    # Given two notes to convert, the first of them locked
+    source, target = migration
+    lock_note(source / "A Locked.md", reads=True)
 
     # When the migration is applied
-    result = runner.invoke(app, ["migrate", "--apply"])
+    result = _migrate_osk(source, target)
 
-    # Then the locked note is flagged and left alone, and the other migrated.
-    # Planning read every note unguarded, so it ended before anything was shown.
-    assert result.exit_code == 0, result.output
+    # Then the locked note is named and not converted, and the other is written.
+    # Reading the Shelf unguarded, one locked note would end the run.
     assert "A Locked.md: could not be read" in result.output
-    assert "Migrated 1 notes." in result.output
-    assert "libris_id" in kept.read_text(encoding="utf-8")
-    lock_note(locked)
-    assert locked.read_bytes() == before
+    assert "Wrote 1 notes" in result.output
+    assert sorted(path.name for path in target.iterdir()) == ["B Kept.md"]
 
 
-def test_migrate_reports_a_note_it_could_not_write(shelf, monkeypatch, lock_note):
-    # Given two notes due a migration, the first read-only
-    locked = _legacy_note(shelf, "A Locked.md")
-    kept = _legacy_note(shelf, "B Kept.md")
-    before = locked.read_bytes()
-    _confirm_yes(monkeypatch)
-    lock_note(locked, writes=True)
+def test_migrate_osk_reports_a_note_it_could_not_write(migration, lock_note):
+    # Given two notes to convert, and the first one's new file refused
+    source, target = migration
+    lock_note(target / "A Locked.md", writes=True)
 
     # When the migration is applied
-    result = runner.invoke(app, ["migrate", "--apply"])
+    result = _migrate_osk(source, target)
 
-    # Then it is named, and the note after it is still written
-    assert result.exit_code == 0, result.output
-    assert "1 could not be read or written" in result.output
-    assert "A Locked.md" in result.output
-    assert "Migrated 1 notes." in result.output
-    assert "libris_id" in kept.read_text(encoding="utf-8")
-    lock_note(locked)
-    assert locked.read_bytes() == before
+    # Then it is named, the note after it is still written, and the exit says so
+    assert result.exit_code == 1, result.output
+    assert "1 could not be written:\n  A Locked.md" in result.output
+    assert "Wrote 1 notes" in result.output
+    assert (target / "B Kept.md").exists()
 
 
-def test_migrate_reports_a_note_left_damaged(shelf, monkeypatch):
-    # Given two notes due a migration, and the first write failing partway
-    _legacy_note(shelf, "A Damaged.md")
-    kept = _legacy_note(shelf, "B Kept.md")
-    _confirm_yes(monkeypatch)
-    _fail_partway(monkeypatch)
+def test_migrate_osk_reports_a_note_left_damaged(migration, monkeypatch):
+    # Given two notes to convert, and the first write failing partway
+    source, target = migration
+    real = migrate.create_note
+    calls = 0
+
+    def _create(path, content):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise markdown.NoteWriteFailed(path, OSError("disk full"), created=True)
+        return real(path, content)
+
+    monkeypatch.setattr(migrate, "create_note", _create)
 
     # When the migration is applied
-    result = runner.invoke(app, ["migrate", "--apply"])
+    result = _migrate_osk(source, target)
 
-    # Then the damaged note is named, and the note after it is still written
-    assert result.exit_code == 0, result.output
-    assert "1 may be damaged" in result.output
-    assert "A Damaged.md" in result.output
-    assert "libris_id" in kept.read_text(encoding="utf-8")
+    # Then the damaged note is named apart from one never written, and the rest go
+    assert result.exit_code == 1, result.output
+    assert "1 may be partly written - check them:\n  A Locked.md" in result.output
+    assert (target / "B Kept.md").exists()
 
 
 # --- `libris repair` ---
