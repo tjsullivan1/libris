@@ -142,3 +142,41 @@ describe("a candidate Near Matches were checked for", () => {
     expect(el("unchecked-fix").hidden).toBe(true);
   });
 });
+
+describe("an add the Library stamped a date onto", () => {
+  it("says which date it set", async () => {
+    // Given an add answered with a finish date the Library stamped
+    client.findBook.mockResolvedValue({ ...NOT_FOUND, near_match_check: "checked" });
+    client.createBook.mockResolvedValue({
+      outcome: "created",
+      book: AUTHORLESS,
+      derived: { date_finished: "2026-12-02" },
+    });
+
+    // When the book is added
+    await openPopup();
+    await pickTheOnlyCandidate();
+    el("add").click();
+
+    // Then the confirmation names the date, so it can be corrected now
+    await vi.waitFor(() => expect(el("message").hidden).toBe(false));
+    expect(el("message").textContent).toContain("Finished set to 2026-12-02.");
+  });
+
+  it("says nothing more when nothing was stamped", async () => {
+    // Given an add with nothing derived
+    client.findBook.mockResolvedValue({ ...NOT_FOUND, near_match_check: "checked" });
+    client.createBook.mockResolvedValue({ outcome: "created", book: AUTHORLESS, derived: {} });
+
+    // When the book is added
+    await openPopup();
+    await pickTheOnlyCandidate();
+    el("add").click();
+
+    // Then the confirmation is the plain one
+    await vi.waitFor(() => expect(el("message").hidden).toBe(false));
+    expect(el("message").textContent).toBe(
+      "Added The Brass Verdict — Unknown Author.",
+    );
+  });
+});
