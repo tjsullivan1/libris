@@ -958,11 +958,15 @@ class NoteMoved(BookNotFound):
     """
 
 
-# The date a status implies when the note does not already carry one. The
-# Library has held half of this rule for years - `ensure_frontmatter_fields`
-# forces status to Read when a finish date is present - and this is the other
-# half (ADR 0024).
-_STATUS_STAMPS = {"Read": "date_finished", "Reading": "date_started"}
+# The date a status implies when the note does not already carry one (ADR
+# 0024). Abandoned stamps its finish as Read does, which is what OSK's own
+# automations do, so a status Libris writes arrives with its date and OSK
+# finds nothing to do (ADR 0038).
+_STATUS_STAMPS = {
+    "Read": "date_finished",
+    "Abandoned": "date_finished",
+    "Reading": "date_started",
+}
 
 
 @dataclass

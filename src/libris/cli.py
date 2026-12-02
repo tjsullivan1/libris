@@ -389,8 +389,8 @@ def status(
 
         # Offered from the Library's own vocabulary rather than a list kept
         # here. This prompt used to offer "Finished", which no note has ever
-        # held, and omit "Not To Read"; since validation landed, choosing it
-        # raised.
+        # held, and omit a value the Library allowed; since validation landed,
+        # choosing it raised.
         new_status = questionary.select(
             "New status:", choices=list(STATUS_VALUES)
         ).ask()

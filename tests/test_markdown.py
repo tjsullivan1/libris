@@ -675,6 +675,28 @@ def test_ensure_frontmatter_sets_status_read_when_date_finished(tmp_path):
     assert "status: Read" in content
 
 
+@pytest.mark.parametrize(
+    "status", ["Abandoned", "To Read Again", "Reading", "On Hold", "Reference"]
+)
+def test_a_finish_date_does_not_overrule_a_status_that_can_carry_one(tmp_path, status):
+    # Given a dated note whose status can carry a finish date: Abandoned has its
+    # own, a re-read (To Read Again, Reading) keeps the last one (ADR 0038)
+    from libris.markdown import ensure_frontmatter_fields
+
+    file_path = tmp_path / "dated.md"
+    file_path.write_text(
+        f"---\ntitle: Dated Book\nstatus: {status}\ndate_finished: '2025-01-01'\n"
+        "google_books_id: abc\n---\n",
+        encoding="utf-8",
+    )
+
+    # When the note is cleaned
+    ensure_frontmatter_fields(file_path)
+
+    # Then its status is left as the person set it
+    assert f"status: {status}\n" in file_path.read_text(encoding="utf-8")
+
+
 def test_ensure_frontmatter_migrates_legacy_author_to_authors_list(tmp_path):
     file_path = tmp_path / "string_author.md"
     file_path.write_text(

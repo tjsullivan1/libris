@@ -18,6 +18,7 @@ from .note_format import (
     DISTINCT_FROM_FIELD,
     MODELLED_FIELDS,
     SUPERSEDED_IDS_FIELD,
+    UNTRIAGED_PRIORITY,
     TemplateSyntaxInMetadata,
     add_description_callout,
     add_missing_title_heading,
@@ -356,6 +357,7 @@ def create_book_note(
         "cover": book.cover,
         "categories": book.categories,
         "status": status,
+        "priority": UNTRIAGED_PRIORITY,
         "date_added": added.isoformat(),
     }
 
@@ -1281,8 +1283,13 @@ def ensure_frontmatter_fields(
         data["libris_id"] = mint_libris_id(data.get("date_added"))
         updated = True
 
-    # If date_finished is set, status should be "Read"
-    if data.get("date_finished") is not None and data.get("status") != "Read":
+    # A finish date on a book not yet started says it was read. Only that: an
+    # Abandoned book has a finish date of its own, and a re-read - To Read
+    # Again, or Reading again - still carries the last one (ADR 0038).
+    if data.get("date_finished") is not None and data.get("status") in (
+        None,
+        "To Read",
+    ):
         data["status"] = "Read"
         updated = True
 

@@ -5,7 +5,7 @@ A simple CLI tool to track your reading list in Obsidian. The name comes from th
 ## Features
 - Search books using the Google Books API.
 - Add books to your Obsidian vault with a pre-defined schema (Frontmatter).
-- Track reading status (To Read, Reading, Read, Not To Read).
+- Track reading status (To Read, To Read Again, Reading, On Hold, Read, Abandoned, Reference).
 - Enrich existing book notes with data from Google Books.
 - Interactive search and selection.
 - Clip books from a book page with the [browser extension](#browser-extension).
@@ -65,7 +65,7 @@ Follow the interactive prompt to select the correct book.
 ```bash
 libris status
 ```
-Start typing to narrow the list — it matches anywhere in the filename, not just the start — then choose one of **To Read**, **Reading**, **Read**, **Not To Read**.
+Start typing to narrow the list — it matches anywhere in the filename, not just the start — then choose one of **To Read**, **To Read Again**, **Reading**, **On Hold**, **Read**, **Abandoned**, **Reference**.
 
 Name the book and the status and it asks nothing, which is what lets a script or a shortcut reach it:
 
@@ -516,8 +516,8 @@ and only they can say which stands (ADR 0018).
 
 | Field | |
 | --- | --- |
-| `status` | One of **To Read**, **Reading**, **Read**, **Not To Read**. |
-| `priority` | One of **Low**, **Medium**, **High**. |
+| `status` | One of **To Read**, **To Read Again**, **Reading**, **On Hold**, **Read**, **Abandoned**, **Reference**: OSK's (ADR 0038). Reading stamps `date_started`; Read and Abandoned stamp `date_finished`. |
+| `priority` | One of **10 - Top**, **20 - Very High**, **30 - High**, **40 - Medium**, **50 - Low**, **60 - Very Low**, **99 - TBD**. A new book is **99 - TBD**: untriaged, a value rather than an absence. |
 | `rating` | |
 | `consumed_via` | How the book was read: a **list**, each one of **Physical**, **Ebook**, **Audiobook** (ADR 0017, ADR 0038). |
 | `tags` | Conceptually a **list**, but written as a bare string when it holds one value — 2,239 notes on this Shelf do and 824 use a list, and both read the same. Every note carries `Book`. |
