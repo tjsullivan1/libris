@@ -195,6 +195,29 @@ def test_every_list_but_authors_is_written_sorted_and_keys_alphabetically():
     assert 'related_media:\n  - "[[Alpha]]"\n  - "[[Zeta]]"\n' in written
 
 
+def test_comma_separated_tags_are_written_as_the_tags_they_name(tmp_path):
+    # Given tags given as one comma-separated string, as `--tags` gives them
+    path = create_book_note(
+        BookCandidate(title="Dune", authors=["F"]),
+        tmp_path,
+        overrides={"tags": "Sci-Fi, Classic,"},
+    )
+
+    # Then each is its own tag, as Obsidian would read the string - not one
+    # tag with a comma in it (#256 review)
+    text = path.read_text(encoding="utf-8")
+    assert "tags:\n  - Classic\n  - Sci-Fi\n  - type/book\n" in text
+
+
+def test_comma_separated_tags_on_a_note_are_read_as_the_tags_they_name():
+    # Given an older note whose tags are one string, as 4 Exocortex notes' are
+    # When it is read
+    fields = load_book_frontmatter("tags: book, review\n")
+
+    # Then Libris sees the two tags Obsidian sees
+    assert fields["tags"] == ["book", "review"]
+
+
 def test_a_new_note_carries_the_type_tags_and_no_book_tag(tmp_path):
     # When a note is created with no tags named
     path = create_book_note(BookCandidate(title="Dune", authors=["F"]), tmp_path)

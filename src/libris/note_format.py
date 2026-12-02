@@ -397,6 +397,22 @@ def _from_disk(data: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
+def _tag_list(tags: str) -> list[str]:
+    """The tags a scalar `tags` names, as Obsidian reads it.
+
+    `tags: book, review` is two tags to Obsidian, and was to Libris before
+    every note's tags became a list (#256 review): `--tags Sci-Fi,Classic`
+    has always meant two.
+
+    Args:
+        tags: The scalar value.
+
+    Returns:
+        Each comma-separated tag, trimmed, empty ones dropped.
+    """
+    return [tag.strip() for tag in tags.split(",") if tag.strip()]
+
+
 def _readers_tags(tags: object) -> object:
     """The reader's own tags, with OSK's type tags taken out.
 
@@ -404,11 +420,12 @@ def _readers_tags(tags: object) -> object:
         tags: The `tags` value as the note holds it.
 
     Returns:
-        A list without the type tags, None when nothing else was there, or the
-        value unchanged when it is neither a list nor a string.
+        A list without the type tags - a comma-separated string split into
+        its tags first - None when nothing else was there, or the value
+        unchanged when it is neither a list nor a string.
     """
     if isinstance(tags, str):
-        return None if tags in TYPE_TAGS else tags
+        tags = _tag_list(tags)
     if not isinstance(tags, list):
         return tags
     own = [tag for tag in tags if tag not in TYPE_TAGS]
@@ -441,7 +458,7 @@ def _to_disk(data: dict[str, Any]) -> dict[str, Any]:
 
     own = fields.get("tags")
     if isinstance(own, str):
-        own = [own]
+        own = _tag_list(own)
     if own is None or isinstance(own, list):
         fields["tags"] = [*(own or []), *(t for t in TYPE_TAGS if t not in (own or []))]
 

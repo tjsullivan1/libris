@@ -526,7 +526,9 @@ def add(
     referred_by: str | None = typer.Option(
         None, "--referred-by", help="Who recommended this book"
     ),
-    tags: str | None = typer.Option(None, "--tags", help="Tags (default: Book)"),
+    tags: str | None = typer.Option(
+        None, "--tags", help="Tags, comma-separated (OSK's type tags are always added)"
+    ),
     date_started: str | None = typer.Option(
         None, "--date-started", help="Date started reading (YYYY-MM-DD)"
     ),
