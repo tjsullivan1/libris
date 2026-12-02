@@ -245,7 +245,7 @@ def test_adding_applies_overrides(tmp_path):
     # Then the note carries them
     text = result.path.read_text(encoding="utf-8")
     assert "status: Read" in text
-    assert "rating: 5" in text
+    assert "rating: ★★★★★" in text
 
 
 @pytest.mark.parametrize(
@@ -1151,10 +1151,11 @@ def test_a_multi_valued_field_takes_several_values(tmp_path, update):
     # When both formats are recorded
     update(note, {"consumed_via": ["Physical", "Audiobook"]})
 
-    # Then both stand. Several at once is normal for a Format (ADR 0017).
+    # Then both stand, sorted as OSK's linter keeps lists (ADR 0038). Several
+    # at once is normal for a Format (ADR 0017).
     assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
-        "Physical",
         "Audiobook",
+        "Physical",
     ]
 
 
@@ -1700,21 +1701,43 @@ def test_an_empty_list_does_not_clear_a_multi_valued_field(tmp_path, update):
     with pytest.raises(ValueError):
         update(note, {"consumed_via": []})
     assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
-        "Physical",
         "Ebook",
+        "Physical",
     ]
 
 
-def test_a_rating_of_zero_is_a_value_not_an_absence(tmp_path, update):
+def test_a_rating_of_zero_is_refused_not_taken_as_no_value(tmp_path, update):
     # Given a book with no rating
     note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
 
     # When it is rated zero
-    update(note, {"rating": 0})
+    # Then it is refused as out of range - not waved through as "nothing to
+    # set", which is what a truthiness test would make of it. Zero is not a
+    # Rating: on the Shelf it meant unrated, and OSK has no spelling for it
+    # (ADR 0038).
+    with pytest.raises(InvalidFieldValue, match="rating"):
+        update(note, {"rating": 0})
+    assert _read_back(tmp_path, note.libris_id).frontmatter["rating"] is None
 
-    # Then it is written. Emptiness is tested by type rather than truthiness,
-    # because a zero and a False are things a reader can mean.
-    assert _read_back(tmp_path, note.libris_id).frontmatter["rating"] == 0
+
+def test_a_rating_of_zero_already_on_a_note_is_carried_through_other_writes(
+    tmp_path, update
+):
+    # Given a note written before ADR 0038, rated zero - as 266 Exocortex notes
+    # are until `migrate osk` decides what zero meant (#247)
+    note = _shelve(tmp_path, "Dune", ["Frank Herbert"])
+    path = next(tmp_path.glob("*.md"))
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("rating:\n", "rating: 0\n"), encoding="utf-8")
+
+    # When something else about the book is changed
+    update(note, {"status": "Reading"})
+
+    # Then the change is made, and the zero is left as it was: neither refused,
+    # which would block every write to the note, nor dropped in passing
+    written = path.read_text(encoding="utf-8")
+    assert "status: Reading\n" in written
+    assert "rating: 0\n" in written
 
 
 def test_listing_by_filter_does_not_tokenize_every_note(tmp_path, monkeypatch):
@@ -1757,8 +1780,8 @@ def test_a_format_written_as_a_bare_string_is_repaired_not_refused(tmp_path, upd
 
     # Then the write lands
     assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
-        "Physical",
         "Audiobook",
+        "Physical",
     ]
 
 
@@ -1773,8 +1796,8 @@ def test_a_format_is_repaired_before_it_is_judged(tmp_path, update):
     # Library corrects on every other pass. Validating before normalizing judged
     # one value and wrote a different one.
     assert _read_back(tmp_path, note.libris_id).frontmatter["consumed_via"] == [
-        "Physical",
         "Ebook",
+        "Physical",
     ]
 
 
@@ -2454,8 +2477,9 @@ def test_a_damaged_genre_is_repaired(tmp_path):
     # When it is applied
     applied = service.apply_encoding_repair(repair)
 
-    # Then it lands, and is counted
-    assert BookNote.read(path).frontmatter["categories"] == ["Poésie", "Fiction"]
+    # Then it lands, and is counted. The list is written back sorted, as OSK's
+    # linter keeps it (ADR 0038).
+    assert BookNote.read(path).frontmatter["categories"] == ["Fiction", "Poésie"]
     assert applied == 1
 
 

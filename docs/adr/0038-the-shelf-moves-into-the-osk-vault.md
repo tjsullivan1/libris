@@ -227,21 +227,27 @@ across the vault. Every rule that is on:
 
 | Rule | What it would do to a Libris note | Answer |
 |---|---|---|
-| `yaml-key-sort`, alphabetical, no priority keys | Reorder ADR 0031's grouped keys on every save, so a one-field change becomes a large diff and a new content hash | The renderer writes every key alphabetically, including the ones it carries but does not model. Tested against a note the linter has sorted, not assumed |
-| `sort-yaml-array-values`, every array | Sort `authors`, changing which author is first and so the filename | `authors` is added to the rule's `ignore-keys` in OSK. Every other list (tags, categories, consumed_via, aliases) the renderer writes sorted |
-| `yaml-title`, `first-h1-or-filename-if-h1-missing` | Put the filename, author and all, into `title` if the first H1 were not the title (ADR 0012's bug) | Libris keeps `# Title` as the first heading of every body; the migration checks it. ADR 0012's decision stands for a new reason: the rule is on, but it reads the H1 Libris wrote |
+| `yaml-key-sort`, alphabetical, no priority keys | Reorder ADR 0031's grouped keys on every save, so a one-field change becomes a large diff and a new content hash | The renderer writes every key alphabetically, including the ones it carries but does not model, compared as the rule compares them: lowercased, then character by character. Tested against a note the linter sorted and saved (#244) |
+| `sort-yaml-array-values`, every array | Sort `authors`, changing which author is first and so the filename | `authors` is added to the rule's `ignore-keys` in OSK. Every other list (tags, categories, consumed_via, aliases) the renderer writes sorted, in the rule's order: lowercased and compared with `localeCompare`, which is ICU, ties broken on the text as written, quotes included. Python has no ICU, so Libris carries ICU's character order in a table generated from Node (#244) |
+| `yaml-title`, `first-h1-or-filename-if-h1-missing` | Put the filename, author and all, into `title` if the first H1 were not the title (ADR 0012's bug) | Libris keeps `# Title` as the first heading of every body; the migration checks it. ADR 0012's decision stands for a new reason: the rule is on, but it reads the H1 Libris wrote. It also quotes a title holding `'` (`"Ender's Game"`), and update-time unquotes it two minutes later, which is how Libris writes it. That flip is OSK's own |
 | `add-blank-line-after-yaml` | Change every note whose body starts on the line after `---` | The renderer writes the blank line |
 | `format-tags-in-yaml` | Strip a leading `#` from tags | Nothing to do |
 
-There is no `yaml-timestamp`, so `updated` is not rewritten on save. `foldersToIgnore` contains
-an empty string, which may mean the linter ignores every folder; one test save settles it, and
-the design does not depend on the answer.
+There is no `yaml-timestamp`. The update-time plugin, though, rewrites the frontmatter through
+Obsidian's own writer 120 seconds after an edit: it adds `updated`, and writes every list as a
+block list. Libris writes what that writer writes. A note Libris created, saved in OSK, came
+back from the linter and update-time the same apart from those two, and that saved note reads
+and writes back through Libris byte for byte (#244). `foldersToIgnore`'s empty string ignores
+nothing: the test save in `32.03 Book notes` was linted.
 
 ## Changes to OSK itself
 
 Made by hand before migrating, and checked by the migration where it can:
 
 - Linter: `authors` in `sort-yaml-array-values`' `ignore-keys`.
+- Linter: the alias and tag array styles are multi-line, as every other list is. Left at
+  one-line, the linter writes `tags: [a, b]` on save and update-time rewrites it as a block
+  list two minutes later, so each edit changed the note twice. Done on 2026-12-02 (#244).
 - `book-notes` type: `published_on` becomes `text`, not `date`. Measured: 2,237 values are
   `YYYY-MM-DD`, 689 a bare year, 71 `YYYY-MM`, and three are `19??`, `198?` and `1999*`.
   Obsidian's date type would show 763 of them as invalid. Padding `2005` to `2005-01-01` would

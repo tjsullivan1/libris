@@ -216,9 +216,9 @@ def test_create_book_note_with_overrides(tmp_path):
     file_path = create_book_note(book, tmp_path, overrides=overrides)
 
     # Then the overrides appear in frontmatter
-    content = file_path.read_text()
+    content = file_path.read_text(encoding="utf-8")
     assert "consumed_via:\n  - Audiobook" in content
-    assert "rating: 4" in content
+    assert "rating: ★★★★☆" in content
     assert "referred_by: A Friend" in content
 
 
@@ -624,7 +624,7 @@ Some existing notes here.
     assert updated is True
 
     content = file_path.read_text()
-    assert "tags: Book" in content
+    assert "  - type/book\n" in content
     assert "\nconsumed_via:\n" in content
     assert "date_added:" in content
     assert "status: Finished" in content
@@ -744,7 +744,7 @@ def test_ensure_frontmatter_fields_tricky_spacing(tmp_path):
     assert updated is True
 
     content = file_path.read_text()
-    assert "tags: Book" in content
+    assert "  - type/book\n" in content
     assert "Some content" in content
     # Verify exact format we expect: --- \nYAML\n---\nSome content
     assert content.startswith("---")
@@ -769,14 +769,14 @@ Rating out of 5: 4
     updated, _ = ensure_frontmatter_fields(file_path)
     assert updated is True
 
-    content = file_path.read_text()
+    content = file_path.read_text(encoding="utf-8")
     # Legacy fields should be removed
     assert "Type Read" not in content
     assert "Rating out of 5" not in content
     # Values should be migrated to canonical fields
     assert "consumed_via:" in content
     assert "Audiobook" in content
-    assert "rating: 4" in content
+    assert "rating: ★★★★☆" in content
 
 
 def test_ensure_frontmatter_migration_does_not_overwrite_existing(tmp_path):
@@ -797,13 +797,13 @@ rating: 5
     updated, _ = ensure_frontmatter_fields(file_path)
     assert updated is True
 
-    content = file_path.read_text()
+    content = file_path.read_text(encoding="utf-8")
     # Legacy fields removed
     assert "Type Read" not in content
     assert "Rating out of 5" not in content
     # Existing canonical values should be preserved (not overwritten)
     assert "consumed_via:\n  - Audiobook" in content
-    assert "rating: 5" in content
+    assert "rating: ★★★★★" in content
 
 
 def test_read_frontmatter(tmp_path):

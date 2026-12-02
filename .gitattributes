@@ -6,3 +6,7 @@
 *.tf     text eol=lf
 *.tfvars text eol=lf
 *.hcl    text eol=lf
+
+# Fixtures are notes captured byte for byte from a vault: a test compares
+# against their exact bytes, so git must not rewrite their line endings.
+tests/fixtures/** -text
