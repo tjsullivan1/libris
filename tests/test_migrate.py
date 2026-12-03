@@ -587,6 +587,30 @@ def test_an_empty_section_the_reader_wrote_does_not_stop_the_run(exocortex, osk)
     assert "## Key ideas\n## References\n-\n\n## Later\n\nMore writing.\n" in text
 
 
+def test_a_code_example_of_the_layouts_lists_is_kept_whole(exocortex, osk):
+    # Given a note in the new layout, its own trailing lists deleted, whose
+    # writing ends in a fenced Markdown example of those lists
+    (exocortex / "Example.md").write_text(
+        "---\ntitle: Example\n---\n\n# Example\n\n## Key ideas\nAn example:\n\n"
+        "```markdown\n## References\n-\n\n## Related\n-\n```\n",
+        encoding="utf-8",
+    )
+
+    # When the migration is applied, and the converted note migrated again
+    result = _migrate(exocortex, osk, "--apply")
+    again = osk.parent / "Again"
+    again.mkdir()
+    second = _migrate(osk, again, "--apply")
+
+    # Then the example is whole under Key ideas, and comes back unchanged
+    # (#258 review)
+    assert result.exit_code == 0, result.output
+    assert second.exit_code == 0, second.output
+    text = (osk / "Example.md").read_text(encoding="utf-8")
+    assert "```markdown\n## References\n-\n\n## Related\n-\n```\n" in text
+    assert (again / "Example.md").read_text(encoding="utf-8") == text
+
+
 def test_an_existing_created_must_come_back_unchanged(exocortex, osk, monkeypatch):
     # Given a note that has a `created` of its own, and a renderer that moves it
     (exocortex / "Made.md").write_text(

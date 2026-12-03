@@ -997,6 +997,31 @@ def _remove_outside_fences(pattern: re.Pattern[str], text: str, count: int = 0) 
     return text
 
 
+def _remove_trailing_outside_fences(pattern: re.Pattern[str], text: str) -> str:
+    """Remove a section that ends the text, unless it is inside fenced code.
+
+    The counterpart of `_remove_outside_fences` for the layout's trailing
+    lists, whose patterns run to the end: a reader's Markdown example that
+    ends in an empty `## References` is their example, not the layout's
+    (#258 review).
+
+    Args:
+        pattern: A pattern matching from a newline, or the start, to the end.
+        text: The prose, its trailing whitespace already removed.
+
+    Returns:
+        The text without the match, or unchanged when it starts in a fence.
+    """
+    match = pattern.search(text)
+    if match is None:
+        return text
+    heading = match.start() + (1 if text.startswith("\n", match.start()) else 0)
+    lines = text.splitlines()
+    if text.count("\n", 0, heading) in _fenced_lines(lines):
+        return text
+    return text[: match.start()] + "\n" + text[match.end() :]
+
+
 # Any H1 at all, however it is spaced, which is what the title repair asks:
 # whether the reader already has a top-level heading of their own.
 _ANY_H1 = re.compile(r"^#\s+", re.MULTILINE)
@@ -1415,7 +1440,7 @@ def split_body(
     for scaffold in _SCAFFOLD:
         prose = _remove_outside_fences(scaffold, prose, count=1)
     for scaffold in _TRAILING_SCAFFOLD:
-        prose = scaffold.sub("\n", prose.rstrip(), count=1)
+        prose = _remove_trailing_outside_fences(scaffold, prose.rstrip())
     if _search_outside_fences(_READER_WRAPPER, prose) is not None:
         prose = _remove_outside_fences(_READER_WRAPPER, prose, count=1)
     elif not wrapper_taken:

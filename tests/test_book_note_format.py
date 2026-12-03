@@ -512,6 +512,27 @@ def test_empty_sections_the_reader_wrote_come_back_where_they_were(prose):
     assert back == prose
 
 
+@pytest.mark.parametrize(
+    "example",
+    [
+        "## References\n-\n\n## Related\n-",
+        "## Related\n-",
+        "## References\n-",
+    ],
+)
+def test_trailing_lists_inside_a_code_example_are_the_readers(example):
+    # Given writing that ends in a Markdown example of the layout's lists, with
+    # the layout's own lists already gone from the note
+    body = f"# Dune\n\n## Key ideas\nAn example:\n\n```markdown\n{example}\n```\n"
+
+    # When the body is split
+    prose, _ = split_body(body, ("Dune",))
+
+    # Then the example is whole: only lists outside a fence are the layout's
+    # (#258 review)
+    assert prose == f"An example:\n\n```markdown\n{example}\n```"
+
+
 def test_a_blank_line_follows_the_closing_fence():
     # When a note whose body starts straight after the fence is rendered
     written = render_book_note({"title": "Dune"}, "# Dune\n", on_disk=None)
