@@ -250,6 +250,32 @@ def test_adding_applies_overrides(tmp_path):
     assert "rating: ★★★★★" in text
 
 
+def test_a_title_and_author_override_name_the_note(tmp_path):
+    # Given a catalogue entry, and a reader's correction of its title and author
+    overrides = {"title": "Dune (Deluxe Edition)", "authors": ["F. Herbert"]}
+
+    # When it is added with the correction
+    result = add_book(tmp_path, _candidate(), overrides=overrides)
+
+    # Then the note is named for what it says, not for the catalogue (#253)
+    assert result.path.name == "Dune (Deluxe Edition) - F. Herbert.md"
+    assert [p.name for p in tmp_path.glob("*.md")] == [result.path.name]
+    text = result.path.read_text(encoding="utf-8")
+    assert "\n# Dune (Deluxe Edition)\n" in text
+    assert "title: Dune (Deluxe Edition)" in text
+
+
+def test_an_author_override_in_link_syntax_names_the_note_plainly(tmp_path):
+    # Given an author correction handed over as a link to their note
+    overrides = {"authors": ["[[F. Herbert]]"]}
+
+    # When it is added with the correction
+    result = add_book(tmp_path, _candidate(), overrides=overrides)
+
+    # Then the filename holds the name, not the link syntax (#245, #253)
+    assert result.path.name == "Dune - F. Herbert.md"
+
+
 @pytest.mark.parametrize(
     ("status", "stamp"),
     [

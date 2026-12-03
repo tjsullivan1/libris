@@ -1064,8 +1064,18 @@ def validate_field_value(field: str, value: object) -> None:
 
     Raises:
         InvalidFieldValue: If the field has a vocabulary and the value is not
-            in it.
+            in it, or if the value carries template syntax.
     """
+    # Every value a reader hands a Surface passes here before it is written:
+    # an add's overrides, a queued add's fields, an update. The frontmatter
+    # cannot escape `<%`, so it is refused, as a catalogue value is (#231,
+    # #253).
+    if carries_template_syntax(value):
+        raise InvalidFieldValue(
+            f"The value given for {field.replace('_', ' ')} contains template syntax "
+            "('<%'), which a note-taking plugin could run as code, so it was "
+            "not written."
+        )
     if field in READER_DATE_FIELDS and value is not None:
         _validate_reader_date(field, value)
         return
