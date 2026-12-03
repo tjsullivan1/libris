@@ -490,6 +490,28 @@ def test_a_book_titled_notes_keeps_its_wrapper_apart_from_its_title():
     assert prose == "Mine."
 
 
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "## References\n-\n\n## Later\n\nMore writing.",
+        "## Related\n-\n\nAfter.",
+        "First.\n\n## References\n-\n\n## Related\n-\n\nLast.",
+        "Mine.\n\n## References\n-",
+        "Mine.\n\n## References\n-\n\n## Related\n-",
+    ],
+)
+def test_empty_sections_the_reader_wrote_come_back_where_they_were(prose):
+    # Given the reader's writing holding empty sections of OSK's names
+    body = render_body("Dune", prose, "A blurb.", ["Frank Herbert"])
+
+    # When the body is split again
+    back, _ = split_body(body, ("Dune",))
+
+    # Then only the layout's own trailing lists were taken: theirs stay, in
+    # their place (#258 review)
+    assert back == prose
+
+
 def test_a_blank_line_follows_the_closing_fence():
     # When a note whose body starts straight after the fence is rendered
     written = render_book_note({"title": "Dune"}, "# Dune\n", on_disk=None)

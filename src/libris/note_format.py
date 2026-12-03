@@ -897,7 +897,21 @@ _SCAFFOLD = [
         rf"^{re.escape(piece)}[ \t]*(?:\n[ \t]*)*(?:\n(?=#{{1,2}}[ \t])|\Z)",
         re.MULTILINE,
     )
-    for piece in (DESCRIPTION_HEADING, QUOTES_SECTION, *_EMPTY_LIST_SECTIONS)
+    for piece in (DESCRIPTION_HEADING, QUOTES_SECTION)
+]
+# The empty References and Related lists, which OSK's layout writes last. Only
+# there are they Libris's: an empty `## References` the reader wrote further
+# up is theirs, and taking it instead reordered their writing (#258 review).
+# An empty Related is Libris's at the very end; an empty References is when
+# nothing follows it but the Related section, filled in or not, to the end.
+_REFERENCES, _RELATED = _EMPTY_LIST_SECTIONS
+_TRAILING_SCAFFOLD = [
+    re.compile(rf"(?:\A|\n){re.escape(_RELATED)}[ \t]*\Z"),
+    re.compile(
+        rf"(?:\A|\n){re.escape(_REFERENCES)}[ \t]*(?:\n[ \t]*)*"
+        rf"(?:\Z|\n(?={re.escape(_RELATED.splitlines()[0])}[ \t]*\n"
+        r"(?:(?!#{1,2}[ \t])[^\n]*(?:\n|\Z))*\Z))"
+    ),
 ]
 _H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 # The line that opens or closes a fenced code block: three or more backticks or
@@ -1400,6 +1414,8 @@ def split_body(
         prose = _OPENING_METADATA.sub("", prose, count=1)
     for scaffold in _SCAFFOLD:
         prose = _remove_outside_fences(scaffold, prose, count=1)
+    for scaffold in _TRAILING_SCAFFOLD:
+        prose = scaffold.sub("\n", prose.rstrip(), count=1)
     if _search_outside_fences(_READER_WRAPPER, prose) is not None:
         prose = _remove_outside_fences(_READER_WRAPPER, prose, count=1)
     elif not wrapper_taken:

@@ -456,6 +456,15 @@ def _round_trip(
     want = load_book_frontmatter(dump_frontmatter_yaml(source))
 
     differences = []
+    # `created` is filled from `date_added` when unset, and otherwise kept: an
+    # existing one that changed is a difference like any other (#258 review).
+    want_created = want.get("created")
+    if want_created is None:
+        want_created = want.get("date_added")
+    if got.get("created") != want_created:
+        differences.append(
+            f"created: {want_created!r} came back as {got.get('created')!r}"
+        )
     for name in sorted(set(MODELLED_FIELDS) | (want.keys() - _RENDERER_KEYS)):
         expected = _comparable(name, want.get(name))
         actual = _comparable(name, got.get(name))

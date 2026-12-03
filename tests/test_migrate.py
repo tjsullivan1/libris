@@ -354,6 +354,12 @@ _SEEDED = [
     ("The spice must flow.", "The spice must.", "does not hold the reader's writing"),
     ("> A desert planet.", "> A planet.", "the description did not come back"),
     ("# Highlights\n", "", "the body lost the line '# Highlights'"),
+    # `created` is filled from `date_added` when unset, and must be that
+    (
+        "created: 2024-01-02\n",
+        "created: 2025-01-01\n",
+        "created: '2024-01-02' came back as '2025-01-01'",
+    ),
     ("aliases:\n  - Dune\n", "", "aliases: lost 'Dune'"),
     ("status: Read\n", "status: Read\nshelf: extra\n", "shelf: not in the source"),
 ]
@@ -561,6 +567,48 @@ def test_a_book_titled_notes_converts_back_to_itself(exocortex, osk):
     converted = (osk / "Notes.md").read_text(encoding="utf-8")
     assert "## Key ideas\nMine.\n" in converted
     assert (again / "Notes.md").read_text(encoding="utf-8") == converted
+
+
+def test_an_empty_section_the_reader_wrote_does_not_stop_the_run(exocortex, osk):
+    # Given writing under Notes with an empty References of the reader's own
+    (exocortex / "Lists.md").write_text(
+        "---\ntitle: Lists\n---\n\n# Lists\n\n## Notes\n\n"
+        "## References\n-\n\n## Later\n\nMore writing.\n",
+        encoding="utf-8",
+    )
+
+    # When the migration is applied
+    result = _migrate(exocortex, osk, "--apply")
+
+    # Then it reads back as written, and the run is not stopped (#258 review)
+    assert result.exit_code == 0, result.output
+    assert "did not read back" not in result.output
+    text = (osk / "Lists.md").read_text(encoding="utf-8")
+    assert "## Key ideas\n## References\n-\n\n## Later\n\nMore writing.\n" in text
+
+
+def test_an_existing_created_must_come_back_unchanged(exocortex, osk, monkeypatch):
+    # Given a note that has a `created` of its own, and a renderer that moves it
+    (exocortex / "Made.md").write_text(
+        "---\ntitle: Made\ncreated: 2020-05-05\ndate_added: 2024-01-01\n---\n\n"
+        "# Made\n\n## Notes\n",
+        encoding="utf-8",
+    )
+    render = migrate.render_book_note
+
+    def moves_created(data, body, *, on_disk):
+        text = render(data, body, on_disk=on_disk)
+        return text.replace("created: 2020-05-05\n", "created: 2024-01-01\n")
+
+    monkeypatch.setattr(migrate, "render_book_note", moves_created)
+
+    # When the migration is applied
+    result = _migrate(exocortex, osk, "--apply")
+
+    # Then the change is named and nothing is written
+    assert result.exit_code == 1, result.output
+    assert "Made.md: created: '2020-05-05' came back as '2024-01-01'" in result.output
+    assert list(osk.iterdir()) == []
 
 
 def test_a_priority_that_is_not_one_value_is_refused_not_fatal(exocortex, osk):
