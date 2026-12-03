@@ -1020,7 +1020,11 @@ class TemplateSyntaxInMetadata(ValueError):
 
 
 def carries_template_syntax(value: object) -> bool:
-    """Whether a metadata value, or any string in a list of them, has the opener.
+    """Whether a value, or any string nested anywhere in it, has the opener.
+
+    Lists, tuples and mappings are searched all the way down, keys too: a
+    reader's value arrives as JSON, and YAML writes a mapping's keys and
+    values alike into the note (#259 review).
 
     Args:
         value: A field's value as a source gave it.
@@ -1030,8 +1034,13 @@ def carries_template_syntax(value: object) -> bool:
     """
     if isinstance(value, str):
         return TEMPLATE_OPENER in value
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return any(carries_template_syntax(item) for item in value)
+    if isinstance(value, dict):
+        return any(
+            carries_template_syntax(key) or carries_template_syntax(item)
+            for key, item in value.items()
+        )
     return False
 
 

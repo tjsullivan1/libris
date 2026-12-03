@@ -179,6 +179,11 @@ def test_a_queued_add_carrying_template_syntax_is_rejected_by_sync(tmp_path):
         ("tags", ["fiction", PAYLOAD]),
         ("title", f"Dune {PAYLOAD}"),
         ("authors", [f"Frank Herbert {PAYLOAD}"]),
+        # A REST client sends JSON, so any shape: searched all the way down,
+        # keys too (#259 review)
+        ("referred_by", {"source": PAYLOAD}),
+        ("referred_by", {PAYLOAD: "a friend"}),
+        ("tags", [{"nested": ["fiction", PAYLOAD]}]),
     ],
 )
 def test_an_add_whose_override_carries_template_syntax_is_refused(
@@ -239,7 +244,12 @@ def test_a_queued_add_whose_fields_carry_template_syntax_is_rejected_by_sync(
 @pytest.mark.parametrize("by", ["identity", "path"])
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("referred_by", PAYLOAD), ("tags", ["fiction", PAYLOAD])],
+    [
+        ("referred_by", PAYLOAD),
+        ("tags", ["fiction", PAYLOAD]),
+        ("referred_by", {"source": {"deeper": PAYLOAD}}),
+        ("referred_by", {PAYLOAD: "a friend"}),
+    ],
 )
 def test_an_update_carrying_template_syntax_is_refused(tmp_path, by, field, value):
     # Given a held book
