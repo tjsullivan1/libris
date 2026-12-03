@@ -275,7 +275,9 @@ A new `libris migrate osk` command in `migrate.py`, built on `_read_shelf` (ADR 
 damaged note is reported rather than skipped. The earlier migrations in `migrate.py`
 (`plan_note_migration`, ADR 0009's body rewrite, and `plan_note_format_migration`) are deleted
 in the same change: they were written for Exocortex, and against OSK one of them would rewrite
-bodies back to `## Notes`.
+bodies back to `## Notes`. So is the ISBN repair (#116), whose work was done: planned against
+the Shelf on 2026-12-02, it would have changed no note. `libris migrate` is now a group whose one
+command is `osk`.
 
 The command:
 

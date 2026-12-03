@@ -75,13 +75,16 @@ from .merge import (
     write_merged_book,
 )
 from .migrate import (
-    apply_migration,
-    plan_format_migration,
-    plan_isbn_migration,
-    plan_migration,
+    OskPlan,
+    apply_osk_migration,
+    describe,
+    find_vault,
+    paths_overlap,
+    plan_osk_migration,
 )
 from .note_format import (
     MODELLED_FIELDS,
+    READER_SECTION,
     STATUS_VALUES,
     InvalidFieldValue,
     escape_template_syntax,
@@ -2843,132 +2846,127 @@ def import_cmd(
         typer.echo("\nRun with --apply to execute these changes.")
 
 
-@app.command()
-def migrate(
+migrate_app = typer.Typer(help="Move the Shelf from one vault's shape to another's.")
+app.add_typer(migrate_app, name="migrate")
+
+
+@migrate_app.command("osk")
+def migrate_osk(
+    from_folder: Path = typer.Option(
+        ..., "--from", help="The Exocortex Book List to read. Never written to."
+    ),
+    to_folder: Path = typer.Option(
+        ..., "--to", help="The OSK Book notes folder to write into."
+    ),
     apply: bool = typer.Option(
-        False, "--apply", help="Write the changes (a dry run by default)"
-    ),
-    limit: int = typer.Option(
-        3, "--limit", "-n", help="How many diffs to print (0 for all)"
-    ),
-    out: str | None = typer.Option(
-        None, "--out", help="Write the full diff to this file for review"
-    ),
-    formats: bool = typer.Option(
-        False,
-        "--formats",
-        help="Migrate only the format field, leaving every other field alone",
-    ),
-    isbn: bool = typer.Option(
-        False,
-        "--isbn",
-        help="Restore the leading zero on a short ISBN, leaving every other field alone",
+        False, "--apply", help="Write the notes (a dry run by default)"
     ),
 ):
-    """Migrate the Shelf to the canonical Book Note shape.
+    """Convert every Book Note into OSK's shape, in a new folder (ADR 0038).
 
-    A dry run by default: summarises what would change, prints a sample of
-    diffs, and writes nothing. Review the diff before using --apply.
+    A dry run by default: reports what it would write, every clean-up, and every
+    note it refuses, and writes nothing. Each converted note is read back and
+    compared with its source first; any difference stops the run.
     """
-    vault_path = _require_vault_path()
-    if not vault_path.exists():
-        typer.echo(f"Shelf does not exist: {vault_path}")
+    source = from_folder.expanduser()
+    target = to_folder.expanduser()
+    if not source.is_dir():
+        typer.echo(f"--from is not a folder: {source}")
+        raise typer.Exit(code=1)
+    if not target.is_dir():
+        typer.echo(f"--to is not a folder: {target}")
+        raise typer.Exit(code=1)
+    if paths_overlap(source, target):
+        typer.echo("--from and --to overlap; the source must not be written into.")
+        raise typer.Exit(code=1)
+    if find_vault(target.resolve()) is None:
+        typer.echo(
+            f"--to is not inside an Obsidian vault (no .obsidian folder above it): "
+            f"{target}"
+        )
         raise typer.Exit(code=1)
 
-    typer.echo(f"Planning migration for {vault_path}...")
-    if formats and isbn:
-        typer.echo("Choose one of --formats or --isbn; they migrate different fields.")
+    typer.echo(f"Reading {source}...")
+    plan = plan_osk_migration(source, target)
+    _report_osk_plan(plan)
+
+    if plan.mismatched:
+        typer.echo(
+            f"\nStopped: {len(plan.mismatched)} note(s) did not read back as their "
+            "source. Nothing was written."
+        )
         raise typer.Exit(code=1)
-
-    if isbn:
-        plans = plan_isbn_migration(vault_path)
-    elif formats:
-        plans = plan_format_migration(vault_path)
-    else:
-        plans = plan_migration(vault_path)
-    changing = [plan for plan in plans if plan.changed]
-
-    change_counts: dict[str, int] = {}
-    for plan in plans:
-        for change in plan.changes:
-            label = change.split(";")[0]
-            change_counts[label] = change_counts.get(label, 0) + 1
-
-    typer.echo(f"\n{len(plans)} notes planned, {len(changing)} would change.\n")
-    for label, count in sorted(change_counts.items(), key=lambda kv: -kv[1]):
-        typer.echo(f"  {count:5d}  {label}")
-
-    flagged = [plan for plan in plans if plan.warnings]
-    if flagged:
-        typer.echo(f"\n{len(flagged)} notes need a look:")
-        for plan in flagged[:20]:
-            typer.echo(f"  {plan.path.name}: {'; '.join(plan.warnings)}")
-
-    if out:
-        out_path = Path(out).expanduser()
-        out_path.write_text("".join(plan.diff() for plan in changing), encoding="utf-8")
-        typer.echo(f"\nFull diff written to {out_path}")
-
-    shown = changing if limit == 0 else changing[:limit]
-    for plan in shown:
-        typer.echo("")
-        typer.echo(plan.diff())
 
     if not apply:
         typer.echo(
-            f"\nDry run. Nothing written. Re-run with --apply to migrate "
-            f"{len(changing)} notes."
+            f"\nDry run. Nothing written. Re-run with --apply to write "
+            f"{len(plan.to_write)} notes to {target}."
         )
         return
 
-    if not flagged and not changing:
-        typer.echo("Nothing to do.")
-        return
+    outcome = apply_osk_migration(plan)
+    typer.echo(f"\nWrote {outcome.written} notes to {target}.")
+    for label, paths in (
+        ("appeared in --to since they were read, and were left alone", outcome.taken),
+        ("could not be written", outcome.unwritten),
+        ("may be partly written - check them", outcome.damaged),
+    ):
+        if paths:
+            typer.echo(f"{len(paths)} {label}:")
+            for path in paths:
+                typer.echo(f"  {path.name}")
+    if outcome.taken or outcome.unwritten or outcome.damaged:
+        raise typer.Exit(code=1)
 
-    import questionary
 
-    confirm = questionary.confirm(
-        f"Rewrite {len(changing)} notes in {vault_path}?", default=False
-    ).ask()
-    if not confirm:
-        typer.echo("Cancelled. Nothing written.")
-        return
+def _report_osk_plan(plan: OskPlan) -> None:
+    """Print what `migrate osk` found and would do, every count of it."""
+    conversions = plan.conversions
+    typer.echo(f"\n{len(conversions)} notes read.")
+    typer.echo(f"  {len(plan.to_write):5d}  to write")
+    typer.echo(
+        f"  {sum(c.unchanged for c in conversions):5d}  already converted, unchanged"
+    )
+    typer.echo(f"  {len(plan.refused):5d}  refused")
+    typer.echo(
+        f"  {sum(c.moved_writing for c in conversions):5d}  "
+        f"whose writing moves into {READER_SECTION}"
+    )
 
-    outcome = apply_migration(plans)
-    typer.echo(f"Migrated {outcome.written} notes.")
-    if outcome.gone:
-        # Planned, then moved or removed before the migration reached them. Not
-        # recreated from their plans, and said, rather than left for the reader
-        # to find by counting (#128).
+    for heading, attribute in (
+        ("Fields renamed (notes with a value):", "renamed"),
+        ("Clean-ups:", "cleanups"),
+    ):
+        counts = plan.counts(attribute)
+        if counts:
+            typer.echo(f"\n{heading}")
+            for label, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+                typer.echo(f"  {count:5d}  {label}")
+
+    for heading, notes in (
+        ("left with no author", [c for c in conversions if c.no_author]),
+        (
+            "carrying a date that is not ISO-shaped, kept as text",
+            [c for c in conversions if c.odd_dates],
+        ),
+    ):
+        if notes:
+            typer.echo(f"\n{len(notes)} note(s) {heading}:")
+            for c in notes:
+                detail = f": {describe(c.odd_dates)}" if c.odd_dates else ""
+                typer.echo(f"  {c.source.name}{detail}")
+
+    if plan.refused:
+        typer.echo(f"\n{len(plan.refused)} note(s) refused, and not converted:")
+        for c in plan.refused:
+            typer.echo(f"  {c.source.name}: {describe(c.refusals)}")
+
+    if plan.mismatched:
         typer.echo(
-            f"{outcome.gone} could not be written: moved or removed while migrating."
+            f"\n{len(plan.mismatched)} note(s) did not read back as their source:"
         )
-    if outcome.changed:
-        # Edited between being planned and being written - the reader was shown
-        # the diffs and the migration waited here, which is exactly when an
-        # Obsidian save or a sync lands. Their plans describe text those notes no
-        # longer hold, so they are left alone and named apart from the notes that
-        # left the Shelf (#132).
-        typer.echo(
-            f"{outcome.changed} changed since they were planned and were left "
-            "alone. Re-run the migration to plan them again."
-        )
-    if outcome.unopened:
-        # Locked, read-only or denied. Named, since each needs something done
-        # to it outside Libris before a re-run can reach it (#167).
-        typer.echo(
-            f"{len(outcome.unopened)} could not be read or written, and were "
-            "left as they were:"
-        )
-        for path in outcome.unopened:
-            typer.echo(f"  {path.name}")
-    if outcome.damaged:
-        typer.echo(
-            f"{len(outcome.damaged)} may be damaged - a write failed partway and "
-            "could not be undone. Check them, or restore them from a backup:"
-        )
-        for path in outcome.damaged:
-            typer.echo(f"  {path.name}")
+        for c in plan.mismatched:
+            typer.echo(f"  {c.source.name}: {describe(c.mismatches)}")
 
 
 if __name__ == "__main__":
@@ -3061,7 +3059,7 @@ def _report_left_out(report: PushReport) -> None:
         typer.echo(f"\n{len(report.without_id)} note(s) have no Libris ID:")
         for path in report.without_id:
             typer.echo(f"  {path.name}")
-        typer.echo("  `libris migrate` gives each one.")
+        typer.echo("  `libris cleanup` gives each one.")
     if report.unreadable:
         typer.echo(f"\n{len(report.unreadable)} note(s) could not be read:")
         for path in report.unreadable:

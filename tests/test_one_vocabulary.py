@@ -33,10 +33,10 @@ RETIRED_FIELDS = {
 # that the cleanup still knows how to rename.
 RETIRED_CANDIDATE_ATTRIBUTES = {"thumbnail": "cover", "published_date": "published_on"}
 
-# The old format migration reads notes as they were before ADR 0038, so it has
-# to name the old field. #247 deletes it along with the other Exocortex
-# migrations; until then it is the one named exemption.
-_EXEMPT = {"migrate.py": {"_render_formats", "plan_note_format_migration"}}
+# `migrate osk` reads notes as they were before ADR 0038, so its Exocortex
+# reader has to name the old fields. It is the one named exemption, and the
+# rest of `migrate.py` is held to the rule like every other module.
+_EXEMPT = {"migrate.py": {"_read_exocortex"}}
 
 
 def _names_a_retired_field(text: str) -> str | None:
