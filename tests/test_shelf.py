@@ -81,6 +81,24 @@ def test_a_book_added_outside_libris_is_seen_immediately(tmp_path):
     assert {n.title for n in index.notes()} == {"Dune", "Piranesi"}
 
 
+def test_the_shelfs_folder_note_is_not_a_book(tmp_path):
+    # Given a Shelf folder holding a book and its own folder note, which has a
+    # title-like H1 and parses as frontmatter like any note
+    vault = tmp_path / "Book notes"
+    vault.mkdir()
+    _shelve(vault, "Dune")
+    (vault / "Book notes.md").write_text(
+        "---\ntitle: Book notes\ntags:\n  - type/folder_note\n---\n# Book notes\n",
+        encoding="utf-8",
+    )
+
+    # When the index is asked for the Shelf's notes
+    notes = shelf.index_for(vault).notes()
+
+    # Then only the book is answered for (#261)
+    assert [n.title for n in notes] == ["Dune"]
+
+
 def test_a_book_edited_outside_libris_is_re_read(tmp_path):
     # Given a Shelf that has already been read
     path = _shelve(tmp_path, "Dune")
