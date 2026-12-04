@@ -255,7 +255,7 @@ libris sync
 
 Each sync first applies any books added from the hosted server (section 15), then pushes only the notes that changed since the last one, renames included, and deletes the remote copy of any note that has left the Shelf. What was pushed is recorded in `sync-state.json` beside `config.yaml`. If you delete it, the next sync pushes everything and rebuilds it.
 
-Sync refuses to push anything while two notes share a Libris ID, and names them, because the remote would keep only one. A note it cannot push - one with no Libris ID, say, which `libris migrate` gives - is named, and the command exits non-zero while every other note still goes up.
+Sync refuses to push anything while two notes share a Libris ID, and names them, because the remote would keep only one. A note it cannot push - one with no Libris ID, say, which `libris cleanup` gives - is named, and the command exits non-zero while every other note still goes up.
 
 Sync also stops, writing nothing, if the Shelf scans empty or more than a tenth of it (and more than 20 notes) has gone since the last sync. That is what an unmounted drive or a half-finished Obsidian Sync looks like. If you really did remove them, run `libris sync --allow-deletions`. While any note can't be read, or any file's frontmatter won't parse, no deletions are made, because that note might be one of them. Sync names the file so you can fix it.
 
@@ -280,6 +280,16 @@ Get the server's URL from `terraform -chdir=infra output -raw mcp_url`, then add
 - **Gemini**: **Settings → Personal Intelligence → Connected Apps → + Custom** at gemini.google.com, with the same URL. It registers itself, so there is no client ID or secret to enter. It needs a personal Google account in the US.
 
 Either one sends you to sign in with Google, and only the account the server was deployed for gets in. Connect while the server is awake (open its `/healthz` first): it sleeps when idle, takes about 30 seconds to wake, and Claude gives up on a connection after 10. Deploying the server, and finding that account's ID, is covered in [infra/README.md](infra/README.md#first-deployment). After the first deployment, every merge to `main` redeploys it.
+
+### 16. Move the Shelf into an OSK vault
+
+A one-time move of every Book Note from the Exocortex shape into an Obsidian Starter Kit vault's (ADR 0038). It writes a converted copy of each note into a new folder, keeping its filename, and never touches the old one.
+
+```bash
+libris migrate osk --from "path/to/Book List" --to "path/to/OSK/30 Areas/32 Literature notes/32.03 Book notes"
+```
+
+That is a dry run: it writes nothing, and reports how many notes it would write, how many fields it renames, every clean-up it would make (a `0` rating cleared, `Low` becoming `50 - Low`, the old `Book` tag dropped, and the rest), and every note it refuses and why. A note naming two series is refused; fix it by hand and run again. Add `--apply` to write. Before writing anything it reads each converted note back and compares it with the original, and any difference stops the run with nothing written. Running it again changes nothing, and a note already in `--to` that differs from the conversion - edited since, say - is left alone and named.
 
 ## Browser extension
 

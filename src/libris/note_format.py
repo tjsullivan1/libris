@@ -897,7 +897,21 @@ _SCAFFOLD = [
         rf"^{re.escape(piece)}[ \t]*(?:\n[ \t]*)*(?:\n(?=#{{1,2}}[ \t])|\Z)",
         re.MULTILINE,
     )
-    for piece in (DESCRIPTION_HEADING, QUOTES_SECTION, *_EMPTY_LIST_SECTIONS)
+    for piece in (DESCRIPTION_HEADING, QUOTES_SECTION)
+]
+# The empty References and Related lists, which OSK's layout writes last. Only
+# there are they Libris's: an empty `## References` the reader wrote further
+# up is theirs, and taking it instead reordered their writing (#258 review).
+# An empty Related is Libris's at the very end; an empty References is when
+# nothing follows it but the Related section, filled in or not, to the end.
+_REFERENCES, _RELATED = _EMPTY_LIST_SECTIONS
+_TRAILING_SCAFFOLD = [
+    re.compile(rf"(?:\A|\n){re.escape(_RELATED)}[ \t]*\Z"),
+    re.compile(
+        rf"(?:\A|\n){re.escape(_REFERENCES)}[ \t]*(?:\n[ \t]*)*"
+        rf"(?:\Z|\n(?={re.escape(_RELATED.splitlines()[0])}[ \t]*\n"
+        r"(?:(?!#{1,2}[ \t])[^\n]*(?:\n|\Z))*\Z))"
+    ),
 ]
 _H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 # The line that opens or closes a fenced code block: three or more backticks or
@@ -981,6 +995,31 @@ def _remove_outside_fences(pattern: re.Pattern[str], text: str, count: int = 0) 
         text = text[: match.start()] + text[match.end() :]
         removed += 1
     return text
+
+
+def _remove_trailing_outside_fences(pattern: re.Pattern[str], text: str) -> str:
+    """Remove a section that ends the text, unless it is inside fenced code.
+
+    The counterpart of `_remove_outside_fences` for the layout's trailing
+    lists, whose patterns run to the end: a reader's Markdown example that
+    ends in an empty `## References` is their example, not the layout's
+    (#258 review).
+
+    Args:
+        pattern: A pattern matching from a newline, or the start, to the end.
+        text: The prose, its trailing whitespace already removed.
+
+    Returns:
+        The text without the match, or unchanged when it starts in a fence.
+    """
+    match = pattern.search(text)
+    if match is None:
+        return text
+    heading = match.start() + (1 if text.startswith("\n", match.start()) else 0)
+    lines = text.splitlines()
+    if text.count("\n", 0, heading) in _fenced_lines(lines):
+        return text
+    return text[: match.start()] + "\n" + text[match.end() :]
 
 
 # Any H1 at all, however it is spaced, which is what the title repair asks:
@@ -1360,7 +1399,9 @@ def render_description_callout(description: str) -> str:
     return "\n".join(lines)
 
 
-def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None]:
+def split_body(
+    body: str, titles: tuple[str, ...] = (), *, legacy: bool = False
+) -> tuple[str, str | None]:
     """Separate the reader's own prose from the description supplied by an API.
 
     The description is the content under its own heading, ending at the next
@@ -1378,6 +1419,10 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         body: Everything after the closing frontmatter fence.
         titles: Headings that count as the note's own title heading and may be
             consumed. Any other leading H1 belongs to the reader and is kept.
+        legacy: The body is in the layout before ADR 0038, as `migrate osk`
+            knows it is. Then only the `## Notes` wrapper is the layout's:
+            a `## Key ideas` or a References list the reader wrote under
+            it is theirs, and is kept (#258 review).
 
     Returns:
         The reader's prose, and the description if the note carries one.
@@ -1401,15 +1446,72 @@ def split_body(body: str, titles: tuple[str, ...] = ()) -> tuple[str, str | None
         remainder = body[: heading.start()] + after[end:]
 
     prose = _strip_title_heading(remainder, titles)
+    # The linter corrupted the old wrapper to an opening `# Notes`, which
+    # `_strip_title_heading` has just taken. Then the wrapper is gone, and a
+    # `## Notes` further down is the reader's (#258 review).
+    wrapper_taken = _opens_with_leaked_wrapper(remainder, titles)
+    if legacy:
+        if not wrapper_taken:
+            prose = _remove_outside_fences(_LEGACY_READER_WRAPPER, prose, count=1)
+        return prose.strip(), (description or None)
     if _opens_with_title_heading(remainder, titles):
         prose = _OPENING_METADATA.sub("", prose, count=1)
     for scaffold in _SCAFFOLD:
         prose = _remove_outside_fences(scaffold, prose, count=1)
+    for scaffold in _TRAILING_SCAFFOLD:
+        prose = _remove_trailing_outside_fences(scaffold, prose.rstrip())
     if _search_outside_fences(_READER_WRAPPER, prose) is not None:
         prose = _remove_outside_fences(_READER_WRAPPER, prose, count=1)
-    else:
+    elif not wrapper_taken:
         prose = _remove_outside_fences(_LEGACY_READER_WRAPPER, prose, count=1)
     return prose.strip(), (description or None)
+
+
+def has_legacy_layout(body: str, titles: tuple[str, ...] = ()) -> bool:
+    """Whether a body is in the layout before ADR 0038.
+
+    Told by which wrapper over the reader's section comes first. In the old
+    layout `## Notes` opens it, and a `## Key ideas` under it is the reader's;
+    in OSK's, `## Key ideas` opens it, and a `## Notes` under it is the
+    reader's (#258 review). The note's title heading is never a wrapper, so
+    a book titled *Notes* is not mistaken for the old layout.
+
+    Args:
+        body: Everything after the closing frontmatter fence.
+        titles: Headings that count as the note's own title heading.
+
+    Returns:
+        True when a `## Notes` wrapper comes before any `## Key ideas` one.
+    """
+    leading = body.lstrip("\n")
+    title = _H1.match(leading)
+    if title is not None and title.group(1).strip() in titles:
+        body = leading[title.end() :]
+    legacy = _search_outside_fences(_LEGACY_READER_WRAPPER, body)
+    if legacy is None:
+        return False
+    current = _search_outside_fences(_READER_WRAPPER, body)
+    return current is None or legacy.start() < current.start()
+
+
+def _opens_with_leaked_wrapper(text: str, titles: tuple[str, ...]) -> bool:
+    """Whether a body opens with the old wrapper the linter made an H1.
+
+    Only when `# Notes` is not the title itself: a book titled *Notes* opens
+    with its title, and its wrapper is still to come.
+
+    Args:
+        text: The note content with any description already removed.
+        titles: Headings that count as the note's own title heading.
+
+    Returns:
+        True when the first line is `# Notes` and Notes is not the title.
+    """
+    match = _H1.match(text.lstrip("\n"))
+    if match is None:
+        return False
+    heading = match.group(1).strip()
+    return heading == _LEGACY_READER_SECTION and heading not in titles
 
 
 def _opens_with_title_heading(text: str, titles: tuple[str, ...]) -> bool:
