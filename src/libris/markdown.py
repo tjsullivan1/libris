@@ -4,6 +4,7 @@ import errno
 import hashlib
 import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -28,7 +29,6 @@ from .note_format import (
     mint_libris_id,
     name_key,
     normalize_field_value,
-    plain_name,
     read_consumed_via,
     read_isbn,
     read_libris_ids,
@@ -272,7 +272,9 @@ def standardize_title(raw: Optional[str]) -> Optional[str]:
     return title
 
 
-def refuse_template_syntax(book: BookCandidate) -> None:
+def refuse_template_syntax(
+    book: BookCandidate, overridden: Collection[str] = ()
+) -> None:
     """Refuse a candidate whose metadata would put template syntax in a note.
 
     The description is not checked: it goes to the body, where it is escaped
@@ -281,12 +283,17 @@ def refuse_template_syntax(book: BookCandidate) -> None:
 
     Args:
         book: The candidate about to be written, or queued to be.
+        overridden: Fields an override replaces. Their catalogue value is
+            not written, so it is not judged: the override is, by
+            `validate_field_value` (#253).
 
     Raises:
         TemplateSyntaxInMetadata: If any such field contains `<%`.
     """
     for name in _BOOK_TO_FRONTMATTER:
-        if name != "description" and carries_template_syntax(getattr(book, name)):
+        if name in overridden or name == "description":
+            continue
+        if carries_template_syntax(getattr(book, name)):
             raise TemplateSyntaxInMetadata(
                 f"The book's {name.replace('_', ' ')} contains template syntax "
                 "('<%'), which a note-taking plugin could run as code, so it was "
@@ -322,12 +329,7 @@ def create_book_note(
         TemplateSyntaxInMetadata: If the book's metadata carries template
             syntax. Nothing is written.
     """
-    refuse_template_syntax(book)
-    # Never from link syntax: an author handed over as `[[Name]]` names the
-    # file `Name` (#245).
-    first = [plain_name(author) for author in book.authors[:1]]
-    filename = sanitize_filename(f"{book.title} - {', '.join(first)}.md")
-    file_path = vault_path / filename
+    refuse_template_syntax(book, overridden=set(overrides or ()))
 
     if overrides and "status" in overrides:
         status = overrides["status"]
@@ -362,12 +364,15 @@ def create_book_note(
             validate_field_value(key, value)
             frontmatter[key] = value
 
-    # From the frontmatter as written, overrides and all, so the H1 and the
-    # Author(s) line say what the YAML says.
-    written = BookNote(path=file_path, frontmatter=frontmatter)
-    body = render_body(
-        written.title or book.title, "", book.description, written.authors
-    )
+    # From the frontmatter as written, overrides and all, so the filename, the
+    # H1 and the Author(s) line say what the YAML says (#253). Never from
+    # link syntax: an author handed over as `[[Name]]` names the file `Name`
+    # (#245), which BookNote's accessors see to.
+    written = BookNote(path=vault_path, frontmatter=frontmatter)
+    title = written.title or book.title
+    filename = sanitize_filename(f"{title} - {', '.join(written.authors[:1])}.md")
+    file_path = vault_path / filename
+    body = render_body(title, "", book.description, written.authors)
     create_note(file_path, render_book_note(frontmatter, "\n" + body, on_disk=None))
     return file_path
 

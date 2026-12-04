@@ -169,6 +169,117 @@ def test_a_queued_add_carrying_template_syntax_is_rejected_by_sync(tmp_path):
     assert len(report.rejected) == 1
 
 
+# --- a reader's own values: refused like a catalogue's (#253) ---
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("referred_by", f"A friend {PAYLOAD}"),
+        ("tags", ["fiction", PAYLOAD]),
+        ("title", f"Dune {PAYLOAD}"),
+        ("authors", [f"Frank Herbert {PAYLOAD}"]),
+        # A REST client sends JSON, so any shape: searched all the way down,
+        # keys too (#259 review)
+        ("referred_by", {"source": PAYLOAD}),
+        ("referred_by", {PAYLOAD: "a friend"}),
+        ("tags", [{"nested": ["fiction", PAYLOAD]}]),
+    ],
+)
+def test_an_add_whose_override_carries_template_syntax_is_refused(
+    tmp_path, field, value
+):
+    # Given an empty Shelf, and a clean candidate with an override carrying
+    # the opener: the CLI passes --referred-by and --tags through as typed
+    # When it is added
+    with pytest.raises(ValueError, match="template syntax"):
+        service.add_book(tmp_path, DUNE, overrides={field: value})
+
+    # Then nothing is written
+    assert list(tmp_path.glob("*.md")) == []
+
+
+def test_a_remote_add_whose_override_carries_template_syntax_is_not_queued(
+    tmp_path,
+):
+    # Given an empty Shelf, and a clean candidate with a referral carrying it
+    intents = FakeContainer()
+
+    # When the hosted server is asked to add it, it is refused at once
+    with pytest.raises(ValueError, match="template syntax"):
+        service.queue_add(
+            ReplicaStore.from_shelf(tmp_path),
+            IntentQueue(intents),
+            DUNE,
+            {"referred_by": PAYLOAD},
+        )
+
+    # And nothing is queued for sync to write
+    assert intents.items == {}
+
+
+def test_a_queued_add_whose_fields_carry_template_syntax_is_rejected_by_sync(
+    tmp_path,
+):
+    # Given an add-Intent recorded before this check existed, its referral
+    # carrying the opener
+    intents = FakeContainer()
+    result = service.queue_add(
+        ReplicaStore.from_shelf(tmp_path),
+        IntentQueue(intents),
+        DUNE,
+        {"referred_by": "A friend"},
+    )
+    intents.items[result.intent_id]["fields"]["referred_by"] = PAYLOAD
+
+    # When sync applies it
+    apply_pending(tmp_path, intents)
+
+    # Then it is rejected rather than retried, and no note is written
+    assert intents.items[result.intent_id]["outcome"] == "rejected"
+    assert "template syntax" in intents.items[result.intent_id]["reason"]
+    assert list(tmp_path.glob("*.md")) == []
+
+
+@pytest.mark.parametrize("by", ["identity", "path"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("referred_by", PAYLOAD),
+        ("tags", ["fiction", PAYLOAD]),
+        ("referred_by", {"source": {"deeper": PAYLOAD}}),
+        ("referred_by", {PAYLOAD: "a friend"}),
+    ],
+)
+def test_an_update_carrying_template_syntax_is_refused(tmp_path, by, field, value):
+    # Given a held book
+    held = service.add_book(tmp_path, DUNE)
+    before = held.path.read_text(encoding="utf-8")
+
+    # When an update hands it the opener, through either entry point
+    with pytest.raises(ValueError, match="template syntax"):
+        if by == "identity":
+            service.update_book(tmp_path, held.libris_id, {field: value})
+        else:
+            service.update_note(held.path, {field: value})
+
+    # Then the note is as it was
+    assert held.path.read_text(encoding="utf-8") == before
+
+
+def test_a_catalogue_value_an_override_replaces_is_not_judged(tmp_path):
+    # Given a candidate whose title carries the opener, and a reader's
+    # correction of that title
+    book = replace(DUNE, title=f"Dune {PAYLOAD}")
+
+    # When it is added with the correction
+    result = service.add_book(tmp_path, book, overrides={"title": "Dune"})
+
+    # Then the catalogue's title is never written, so it does not stop the add
+    assert result.path.name == "Dune - Frank Herbert.md"
+    assert "<%" not in _shelf_text(tmp_path)
+
+
 def test_the_sync_note_listing_a_rejected_add_escapes_its_title():
     # Given the Intent above, rejected, as sync lists it in its own note - a
     # note created afresh whenever it was deleted

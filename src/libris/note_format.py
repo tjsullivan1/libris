@@ -1059,7 +1059,11 @@ class TemplateSyntaxInMetadata(ValueError):
 
 
 def carries_template_syntax(value: object) -> bool:
-    """Whether a metadata value, or any string in a list of them, has the opener.
+    """Whether a value, or any string nested anywhere in it, has the opener.
+
+    Lists, tuples and mappings are searched all the way down, keys too: a
+    reader's value arrives as JSON, and YAML writes a mapping's keys and
+    values alike into the note (#259 review).
 
     Args:
         value: A field's value as a source gave it.
@@ -1069,8 +1073,13 @@ def carries_template_syntax(value: object) -> bool:
     """
     if isinstance(value, str):
         return TEMPLATE_OPENER in value
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return any(carries_template_syntax(item) for item in value)
+    if isinstance(value, dict):
+        return any(
+            carries_template_syntax(key) or carries_template_syntax(item)
+            for key, item in value.items()
+        )
     return False
 
 
@@ -1103,8 +1112,18 @@ def validate_field_value(field: str, value: object) -> None:
 
     Raises:
         InvalidFieldValue: If the field has a vocabulary and the value is not
-            in it.
+            in it, or if the value carries template syntax.
     """
+    # Every value a reader hands a Surface passes here before it is written:
+    # an add's overrides, a queued add's fields, an update. The frontmatter
+    # cannot escape `<%`, so it is refused, as a catalogue value is (#231,
+    # #253).
+    if carries_template_syntax(value):
+        raise InvalidFieldValue(
+            f"The value given for {field.replace('_', ' ')} contains template syntax "
+            "('<%'), which a note-taking plugin could run as code, so it was "
+            "not written."
+        )
     if field in READER_DATE_FIELDS and value is not None:
         _validate_reader_date(field, value)
         return
