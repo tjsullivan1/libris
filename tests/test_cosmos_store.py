@@ -104,6 +104,23 @@ def test_a_note_without_a_libris_id_is_reported_not_skipped(tmp_path):
     assert not report.complete
 
 
+def test_the_shelfs_folder_note_is_neither_pushed_nor_reported(tmp_path):
+    # Given the OSK Shelf's folder note, with no Libris ID, beside a book
+    vault = tmp_path / "32.03 Book notes"
+    vault.mkdir()
+    _write(vault, "dune.md", "title: Dune\nlibris_id: 01D\n")
+    _write(vault, "32.03 Book notes.md", "tags:\n  - type/folder_note\n")
+
+    # When the Shelf is pushed
+    report, books, _ = _push(vault)
+
+    # Then the push is complete: the folder note is not a book left out, which
+    # had every scheduled sync exit 1 (#261)
+    assert list(books.items) == ["01D"]
+    assert report.without_id == []
+    assert report.complete
+
+
 def test_a_note_json_would_change_is_reported_not_altered(tmp_path):
     # Given a note whose passthrough key is a number, which JSON makes text
     _write(tmp_path, "dune.md", "title: Dune\nlibris_id: 01D\n1984: yes\n")

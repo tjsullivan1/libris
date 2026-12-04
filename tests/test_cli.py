@@ -128,6 +128,31 @@ def test_cleanup_command(tmp_path):
     assert "All books are already up to date." in result.output
 
 
+def test_cleanup_leaves_the_shelfs_folder_note_alone(tmp_path):
+    # Given an OSK Shelf whose folder note has no Libris ID, beside a book
+    from libris.config import set_config
+
+    vault_path = tmp_path / "32.03 Book notes"
+    vault_path.mkdir()
+    folder_note = vault_path / "32.03 Book notes.md"
+    original = "---\ntags:\n  - type/folder_note\n---\n\n![[Books (Base).base]]\n"
+    folder_note.write_text(original, encoding="utf-8")
+    (vault_path / "Legacy.md").write_text(
+        "---\ntitle: Legacy\nstatus: To Read\ngoogle_books_id: 123\n---\n"
+    )
+    set_config("vault_path", str(vault_path))
+
+    # When cleanup runs
+    result = runner.invoke(app, ["cleanup"])
+
+    # Then the book is cleaned, and the folder note is untouched: given a
+    # Libris ID it would have been pushed to the Library as a book (#261)
+    assert result.exit_code == 0, result.output
+    assert "Updated: Legacy.md" in result.output
+    assert "32.03 Book notes" not in result.output
+    assert folder_note.read_text(encoding="utf-8") == original
+
+
 def test_search_command_generic(monkeypatch):
     """Search with no flags performs a generic query."""
     from libris.api import BookCandidate

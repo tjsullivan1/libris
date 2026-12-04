@@ -947,6 +947,24 @@ def test_list_books_only_returns_book_notes(tmp_path):
     }
 
 
+def test_list_books_leaves_out_the_shelfs_folder_note(tmp_path):
+    # Given an OSK-style Shelf: a folder holding its own folder note, a book,
+    # and a book whose name only contains the folder's name
+    shelf = tmp_path / "32.03 Book notes"
+    shelf.mkdir()
+    (shelf / "32.03 Book notes.md").write_text(
+        "---\ntags:\n  - type/folder_note\n---\n# Book notes\n", encoding="utf-8"
+    )
+    (shelf / "Dune - Frank Herbert.md").write_text("---\ntitle: Dune\n---\n")
+    (shelf / "32.03 Book notes - A Reader.md").write_text("---\ntitle: X\n---\n")
+
+    # When the Shelf is listed
+    listed = [path.name for path in list_books(shelf)]
+
+    # Then the folder note is not a Book Note, and the look-alike still is (#261)
+    assert listed == ["32.03 Book notes - A Reader.md", "Dune - Frank Herbert.md"]
+
+
 def test_list_books_orders_the_shelf_itself_rather_than_trusting_the_filesystem(
     tmp_path, monkeypatch
 ):
