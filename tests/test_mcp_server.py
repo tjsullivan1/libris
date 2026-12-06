@@ -24,7 +24,7 @@ from mcp.types import CallToolResult  # noqa: E402
 
 from libris import config, shelf  # noqa: E402
 from libris.api import UNKNOWN_AUTHOR, BookCandidate, GoogleBooksClient  # noqa: E402
-from libris.intents import IntentQueue  # noqa: E402
+from libris.intents import IntentQueue, apply_pending  # noqa: E402
 from libris.markdown import BookNote, create_book_note  # noqa: E402
 from libris.mcp_server import create_server  # noqa: E402
 from libris.store import ReplicaStore  # noqa: E402
@@ -675,6 +675,90 @@ def test_a_local_add_as_read_reports_the_date_it_set(
     # Then the note is dated, and the answer says the Library chose the date
     assert answer["outcome"] == "created"
     assert answer["book"]["date_finished"] == answer["derived"]["date_finished"]
+
+
+def test_a_local_add_sets_the_rating_it_was_given(
+    shelved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a volume Google Books knows, and a Shelf to write to
+    monkeypatch.setattr(
+        "libris.mcp_server.GoogleBooksClient", lambda: _OneVolume(_MISTBORN_VOLUME)
+    )
+
+    # When the model adds a book someone finished and rated
+    answer = payload(
+        call(
+            "add_book",
+            {"google_books_id": "mist-1", "status": "Read", "rating": 5},
+        )
+    )
+
+    # Then the note carries the rating, in one call (#265)
+    assert answer["outcome"] == "created"
+    found = payload(call("search_library", {"query": "mistborn"}))
+    assert [b["rating"] for b in found["books"]] == ["5"]
+
+
+def test_a_remote_add_carries_its_rating_through_sync(
+    shelved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a remote server that can queue
+    monkeypatch.setattr(
+        "libris.mcp_server.GoogleBooksClient", lambda: _OneVolume(_MISTBORN_VOLUME)
+    )
+    server, intents = queuing(ReplicaStore.from_shelf(shelved))
+
+    # When the model adds a book someone finished and rated
+    answer = payload(
+        call(
+            "add_book",
+            {
+                "google_books_id": "mist-1",
+                "status": "Read",
+                "date_finished": "2026-11-13",
+                "rating": 5,
+            },
+            server=server,
+        )
+    )
+
+    # Then the rating travels in the Intent - a queued add has no Libris ID
+    # until sync, so update_book could not have set it in the same
+    # conversation (#265)
+    assert answer["outcome"] == "queued"
+    assert intents.items[answer["intent_id"]]["fields"]["rating"] == 5
+
+    # And when sync applies it, the note carries the rating
+    shelf.forget_indexes()
+    apply_pending(shelved, intents)
+    shelf.forget_indexes()
+    found = payload(call("search_library", {"query": "mistborn"}))
+    assert [b["rating"] for b in found["books"]] == ["5"]
+
+
+@pytest.mark.parametrize("tool", ["add_book", "update_book"])
+def test_the_rating_range_rides_in_the_schema(shelved: Path, tool: str) -> None:
+    # Given the tools that write
+    tools = {t.name: t for t in list_tools()}
+
+    # When the rating's schema is read, as a model reads it before a call
+    rating = tools[tool].input_schema["properties"]["rating"]
+    bounded = [rating, *rating.get("anyOf", [])]
+
+    # Then it says 1 to 5, rather than the model learning it from a refusal
+    assert any(b.get("minimum") == 1 and b.get("maximum") == 5 for b in bounded)
+
+
+def test_add_book_takes_every_reading_field_update_book_does(shelved: Path) -> None:
+    # Given the two tools that write
+    tools = {t.name: t for t in list_tools()}
+    adds = set(tools["add_book"].input_schema["properties"])
+    updates = set(tools["update_book"].input_schema["properties"])
+
+    # Then whatever can be changed can also be set on the way in. A queued add
+    # cannot be updated until sync, so a field only update_book takes is one a
+    # remote conversation cannot set at all - rating was (#265).
+    assert updates - {"libris_id"} <= adds
 
 
 def test_an_add_with_a_date_that_is_not_a_day_is_refused_readably(
