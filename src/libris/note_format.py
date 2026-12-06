@@ -202,6 +202,14 @@ RATING_STARS = tuple("★" * n + "☆" * (5 - n) for n in range(1, 6))
 # The tags that make a note an OSK book note. Always on disk, never inside
 # Libris, where `tags` means only the reader's own.
 TYPE_TAGS = ("zone/areas", "zone/areas/literature_notes", "type/book")
+# The line ending of a note that has none of its own yet: one Libris creates, or
+# one with no line in it. Obsidian writes "\n" on every platform, so a note
+# created with anything else changes bytes, and content hash (ADR 0015), the
+# first time it is saved there, with nothing the reader wrote in the change
+# (#255). This replaces #100's "a new note gets the platform's": that was about
+# not translating twice, and holds either way. A note that already has a line
+# ending keeps it (`markdown.note_newline`) - rewriting is not creating.
+NEW_NOTE_NEWLINE = "\n"
 # OSK's linter sorts every list on save except the ones it is told to leave;
 # authors is one, because its order says who wrote the book first.
 _LISTS_KEPT_IN_ORDER = frozenset({"authors"})

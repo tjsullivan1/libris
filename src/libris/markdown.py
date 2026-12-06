@@ -18,6 +18,7 @@ from .matching import normalize_for_match
 from .note_format import (
     DISTINCT_FROM_FIELD,
     MODELLED_FIELDS,
+    NEW_NOTE_NEWLINE,
     SUPERSEDED_IDS_FIELD,
     UNTRIAGED_PRIORITY,
     TemplateSyntaxInMetadata,
@@ -530,13 +531,14 @@ def note_newline(path: Path) -> str:
 
     Returns:
         The note's dominant line ending. A note that does not exist yet, or holds
-        no line at all, gets the platform's - there is nothing to preserve, and
-        creating a note is not the same act as rewriting one.
+        no line at all, gets `NEW_NOTE_NEWLINE`, the one Obsidian writes - there
+        is nothing to preserve, and creating a note is not the same act as
+        rewriting one (#255).
     """
     try:
         raw = path.read_bytes()
     except OSError:
-        return os.linesep
+        return NEW_NOTE_NEWLINE
     return _dominant_newline(raw)
 
 
@@ -604,11 +606,11 @@ def verify_note_unchanged(path: Path, expected_sha256: str) -> None:
 
 
 def _dominant_newline(raw: bytes) -> str:
-    """The line ending most of a note's lines use, or the platform's if none."""
+    """The line ending most of a note's lines use, or Obsidian's if none."""
     crlf = raw.count(b"\r\n")
     bare_lf = raw.count(b"\n") - crlf
     if not crlf and not bare_lf:
-        return os.linesep
+        return NEW_NOTE_NEWLINE
     return "\r\n" if crlf >= bare_lf else "\n"
 
 
@@ -635,9 +637,11 @@ def create_note(path: Path, content: str) -> None:
     writing in it was lost (#169). An exclusive create cannot. The check and the
     create are one call, so a note that appears between them is refused too.
 
-    Writes bytes, in the platform's line ending, as `write_note` did:
-    `Path.write_text` translates every "\\n" itself, which made writes
-    platform-dependent (#100). A new note has no line ending of its own to keep.
+    Writes bytes, so no "\\n" is translated behind its back: `Path.write_text`
+    translates every one to the platform's, which made writes platform-dependent
+    (#100). A new note has no line ending of its own to keep, so it gets
+    Obsidian's, `NEW_NOTE_NEWLINE`, on every platform: one in the platform's was
+    rewritten by Obsidian on its first save (#255).
 
     Args:
         path: The Book Note to create.

@@ -441,6 +441,34 @@ def test_a_write_keeps_the_line_endings_the_note_already_had(tmp_path, note, exp
             assert bare_lf > 0
 
 
+def test_a_created_note_uses_obsidians_line_ending_on_every_platform(tmp_path):
+    # Given no note yet - and, on Windows, a platform whose own ending is CRLF
+    from libris.markdown import create_note
+
+    path = tmp_path / "new.md"
+
+    # When Libris creates one
+    create_note(path, "---\ntitle: A Book\n---\n\n# A Book\n")
+
+    # Then it is written in LF, as Obsidian would save it, so its first save
+    # there changes nothing (#255)
+    crlf, bare_lf = _endings(path.read_bytes())
+    assert crlf == 0
+    assert bare_lf > 0
+
+
+def test_a_note_with_no_line_in_it_is_rewritten_in_obsidians_line_ending(tmp_path):
+    # Given a note holding no line ending to keep
+    from libris.markdown import note_newline
+
+    path = tmp_path / "empty.md"
+    path.write_bytes(b"")
+
+    # When Libris asks which ending to write it with
+    # Then it is Obsidian's, not the platform's (#255)
+    assert note_newline(path) == "\n"
+
+
 def test_create_note_never_doubles_a_carriage_return(tmp_path):
     # Given content that already carries CRLF itself - the shape that produced
     # \r\r\n across 1,345 notes when the platform added its own translation on

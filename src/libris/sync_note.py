@@ -24,7 +24,7 @@ from typing import Any
 
 from .cosmos_store import Container, _sync_lock
 from .intents import HOSTED_MCP, IntentOutcome, IntentReport, Settled, _title_of
-from .note_format import escape_template_syntax
+from .note_format import NEW_NOTE_NEWLINE, escape_template_syntax
 
 NOTE_NAME = "Libris sync.md"
 
@@ -277,7 +277,10 @@ def _write(path: Path, text: str) -> None:
     # Written beside and moved over, so Obsidian Sync never carries half a
     # note. A dotfile, so Obsidian never lists the temporary one.
     temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(text, encoding="utf-8")
+    # In Obsidian's line ending, not the platform's `write_text` would use:
+    # Obsidian rewrites the note in its own on the first tick, and the next
+    # write here would turn every line back (#255).
+    temporary.write_text(text, encoding="utf-8", newline=NEW_NOTE_NEWLINE)
     os.replace(temporary, path)
 
 

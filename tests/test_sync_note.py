@@ -228,6 +228,21 @@ def test_an_unchanged_note_is_not_written_again(vault):
     assert not report.written
 
 
+def test_the_note_is_written_in_obsidians_line_ending_on_every_platform(vault):
+    # Given something for the note to say
+    intents = FakeContainer()
+    _rejected_update(intents)
+
+    # When sync writes it - on Windows, a platform whose own ending is CRLF
+    assert _sync(vault, intents).written
+
+    # Then it is LF, as Obsidian saves it, so a tick there does not turn every
+    # line and the next write here turn them back (#255)
+    raw = (vault.parent / NOTE_NAME).read_bytes()
+    assert b"\r" not in raw
+    assert b"\n" in raw
+
+
 def _settled_rejection(**overrides):
     """A rejected update as the remote holds it once sync has settled it."""
     return {
