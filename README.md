@@ -441,7 +441,7 @@ same command, name both: `'libris[mcp,sync]'`.
 | --- | --- |
 | `search_library` | Finds books you already have. Takes words that identify a book, an optional status, and a limit. Omit the query to list by status alone. |
 | `find_book` | Looks a book up in Google Books, to add it. This searches the outside world, not your Library. |
-| `add_book` | Adds a book by the Google Books id `find_book` returned, with its status, priority, how it was read (`consumed_via`) and dates. |
+| `add_book` | Adds a book by the Google Books id `find_book` returned, with its status, priority, rating, how it was read (`consumed_via`) and dates. Through the hosted server an add is queued until sync, so a rating goes here rather than in a later `update_book`. |
 | `update_book` | Sets a book's status, priority, rating, how it was read (`consumed_via`) or dates. |
 
 There is deliberately no tool that reads a note's body, and none that writes one.

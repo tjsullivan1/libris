@@ -47,6 +47,9 @@ from .store import LibraryStore, ShelfStore
 Status = Literal[STATUS_VALUES]
 Priority = Literal[PRIORITY_VALUES]
 ConsumedVia = Literal[CONSUMED_VIA_VALUES]
+# Bounded in the schema as the vocabulary bounds it on write, so a model reads
+# the range from the tool rather than learning it from a refusal (#265).
+Rating = Annotated[int, Field(ge=1, le=5, description="Out of 5.")]
 
 INSTRUCTIONS = """\
 Libris tracks which books someone has read, is reading, or means to read.
@@ -364,6 +367,7 @@ def create_server(
         ],
         status: Status | None = None,
         priority: Priority | None = None,
+        rating: Rating | None = None,
         consumed_via: list[ConsumedVia] | None = None,
         date_started: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         date_finished: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
@@ -390,7 +394,8 @@ def create_server(
         A book added as Read is dated the day it was added unless you pass
         date_finished, and Reading likewise with date_started. `derived` says
         when that happened. For a book someone has already finished, ask when
-        and pass the date here: a queued add cannot be corrected afterwards.
+        and pass the date here, and the rating if they gave one: a queued add
+        has no libris_id until sync, so update_book cannot reach it before then.
         """
         # Decided before Google Books is asked, so a server that can do nothing
         # with the volume does not fetch it.
@@ -424,6 +429,8 @@ def create_server(
             overrides["status"] = status
         if priority is not None:
             overrides["priority"] = priority
+        if rating is not None:
+            overrides["rating"] = rating
         if consumed_via is not None:
             overrides["consumed_via"] = list(consumed_via)
         if date_started is not None:
@@ -469,7 +476,7 @@ def create_server(
         ],
         status: Status | None = None,
         priority: Priority | None = None,
-        rating: int | None = None,
+        rating: Rating | None = None,
         consumed_via: list[ConsumedVia] | None = None,
         date_started: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         date_finished: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
