@@ -958,6 +958,28 @@ def set_frontmatter_fields(
     return data
 
 
+def is_book_note_name(name: str, vault_path: Path) -> bool:
+    """Whether a file directly on the Shelf is named as a Book Note.
+
+    Every `.md` file is one, except the folder note: a note named for the
+    Shelf's own folder, which Obsidian shows as the folder itself. The OSK Shelf
+    has one, `32.03 Book notes.md`, embedding the Books view (ADR 0038). Taken
+    for a book, it had no Libris ID, so every sync ended in exit 1, and
+    `libris cleanup` would have given it one and pushed it as a book (#261).
+
+    Judged by name, as Obsidian judges it, so no file has to be read: all 60
+    folder notes in the OSK vault are named this way.
+
+    Args:
+        name: The file's name, extension included.
+        vault_path: The Shelf it is on.
+
+    Returns:
+        True for a Markdown file that is not the Shelf's folder note.
+    """
+    return name.endswith(".md") and name[: -len(".md")] != vault_path.name
+
+
 def list_books(vault_path: Path) -> list[Path]:
     """Every Markdown file on the Shelf, in one order on every platform.
 
@@ -978,12 +1000,12 @@ def list_books(vault_path: Path) -> list[Path]:
 
     Returns:
         The path of every `.md` file directly on the Shelf, each assumed to be a
-        Book Note.
+        Book Note, leaving out the Shelf's folder note (#261).
     """
     paths = [
         Path(entry.path)
         for entry in os.scandir(vault_path)
-        if entry.is_file() and entry.name.endswith(".md")
+        if entry.is_file() and is_book_note_name(entry.name, vault_path)
     ]
     return sorted(paths, key=lambda path: (path.name.casefold(), path.name))
 

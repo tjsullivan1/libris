@@ -21,7 +21,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .markdown import BookNote
+from .markdown import BookNote, is_book_note_name
 
 # What distinguishes one version of a file from the next. `os.scandir` reports
 # both without a second system call, which is what makes revalidating the whole
@@ -128,7 +128,7 @@ class ShelfIndex:
             return []
 
         for name, path, fingerprint in listing:
-            if fingerprint is None or not name.endswith(".md"):
+            if fingerprint is None or not is_book_note_name(name, self.vault_path):
                 continue
             seen.add(name)
 
