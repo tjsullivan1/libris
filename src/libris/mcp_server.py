@@ -116,6 +116,29 @@ def _text(value: object) -> str | None:
     return str(value)
 
 
+def _names(value: object) -> str | None:
+    """Render a field that names someone as text, or None when it names no one.
+
+    `referred_by` is one name in 927 Shelf notes and a list in 6, one of them
+    holding two (`[Ali Abdaal, White Coat Investor]`). A list is joined rather
+    than shown as Python's repr of it, so both referrers reach the person.
+    """
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value if item not in (None, "")) or None
+    return _text(value)
+
+
+ReferredBy = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Who or what recommended the book, as the person names it: a "
+            "friend, a podcast, a list. Replaces any referral already recorded."
+        )
+    ),
+]
+
+
 class Book(BaseModel):
     """A Book Note as a tool reports it.
 
@@ -133,6 +156,7 @@ class Book(BaseModel):
     consumed_via: list[str] = []
     date_started: str | None = None
     date_finished: str | None = None
+    referred_by: str | None = None
     path: str | None = Field(
         default=None,
         description="Where the note lives. To show a person, not to pass back.",
@@ -160,6 +184,7 @@ class Book(BaseModel):
             consumed_via=consumed_via,
             date_started=_text(frontmatter.get("date_started")),
             date_finished=_text(frontmatter.get("date_finished")),
+            referred_by=_names(frontmatter.get("referred_by")),
             path=str(note.path),
         )
 
@@ -371,6 +396,7 @@ def create_server(
         consumed_via: list[ConsumedVia] | None = None,
         date_started: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         date_finished: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
+        referred_by: ReferredBy = None,
         confirm: Annotated[
             bool,
             Field(
@@ -437,6 +463,8 @@ def create_server(
             overrides["date_started"] = date_started
         if date_finished is not None:
             overrides["date_finished"] = date_finished
+        if referred_by is not None:
+            overrides["referred_by"] = referred_by
 
         if queue is not None:
             return _queue_add(store_provider(), queue(), candidate, overrides, confirm)
@@ -480,8 +508,9 @@ def create_server(
         consumed_via: list[ConsumedVia] | None = None,
         date_started: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         date_finished: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
+        referred_by: ReferredBy = None,
     ) -> WriteAnswer:
-        """Change a book's reading state.
+        """Change a book's reading state, or who recommended it.
 
         Only the fields given are changed; anything omitted is left alone.
         Marking a book Read dates it today unless you say otherwise, and says so
@@ -502,6 +531,7 @@ def create_server(
             ),
             ("date_started", date_started),
             ("date_finished", date_finished),
+            ("referred_by", referred_by),
         ):
             if value is not None:
                 fields[name] = value
