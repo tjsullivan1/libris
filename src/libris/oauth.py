@@ -869,16 +869,19 @@ class LibrisAuthProvider:
                 {"expires_at": refresh_token.expires_at or 0}
             ),
         }
-        # The first spend is timestamped and later ones keep it, so a replay
-        # can say how long after the rotation it came (#274).
+        # Only the first spend is timestamped, so a replay can say how long
+        # after the rotation it came (#274). A record already spent is left as
+        # it was: one spent before spent_at existed has no rotation time to
+        # report, and stamping it now would make a later replay of it look
+        # like an immediate retry (#278 review).
         before = await self._transition(
             "refresh",
             _hash(refresh_token.token),
-            lambda record: {
-                **record,
-                "spent": True,
-                "spent_at": record.get("spent_at", now),
-            },
+            lambda record: (
+                record
+                if record.get("spent")
+                else {**record, "spent": True, "spent_at": now}
+            ),
             int(refresh_token.expires_at or 0),
         )
         if before is None or before.get("spent"):

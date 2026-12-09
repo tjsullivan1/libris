@@ -1321,6 +1321,35 @@ def test_a_replay_that_waited_on_the_store_reports_no_negative_delay(
     assert "replayed_after_s=0" in caplog.text
 
 
+def test_a_token_spent_before_spent_at_existed_reports_no_replay_delay(
+    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Given a refresh token spent by a version of Libris that kept no spent_at,
+    # and two requests that both loaded it before either ended its sign-in
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    key = hashlib.sha256(issued["refresh_token"].encode()).hexdigest()
+    record = store.get("refresh", key)
+    store.put("refresh", key, {**record, "spent": True}, record["expires_at"])
+
+    async def replay_twice() -> None:
+        first = await provider.load_refresh_token(registered, issued["refresh_token"])
+        second = await provider.load_refresh_token(registered, issued["refresh_token"])
+        for token in (first, second):
+            with pytest.raises(TokenError):
+                await provider.exchange_refresh_token(registered, token, [])
+
+    # When both present it
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        anyio.run(replay_twice)
+
+    # Then both are replays, and neither claims to know when the token was
+    # rotated: the first replay did not stamp a time the second would report
+    assert caplog.text.count('token "refresh_replayed"') == 2
+    assert "replayed_after_s" not in caplog.text
+    assert "spent_at" not in store.get("refresh", key)
+
+
 def test_a_refresh_cannot_bring_back_a_grant_revoked_while_it_ran(
     google: FakeGoogle, store: MemoryAuthStore
 ) -> None:
