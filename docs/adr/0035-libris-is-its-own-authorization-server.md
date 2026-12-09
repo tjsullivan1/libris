@@ -168,3 +168,5 @@ Gemini's timeout for a registration that wakes the app was not measured. Connect
 warm, as with Claude (infra/README.md).
 
 Amended by ADR 0036: Libris keeps this provider rather than move to FastMCP's OAuthProxy, and adds a Client ID Metadata Document only when a client needs one.
+
+Amended by ADR 0039: a refresh token that is the grant's `previous`, presented before its successor was ever used, is a retry, not a replay. A lost conditional write is decided again, not counted as a theft.
