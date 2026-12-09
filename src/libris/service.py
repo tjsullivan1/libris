@@ -49,6 +49,7 @@ from .note_format import (
     TAG_ADDITIONS,
     TAG_CHANGES,
     TAG_REMOVALS,
+    InvalidFieldValue,
     apply_tag_changes,
     description_callout_lines,
     is_isbn10,
@@ -1218,8 +1219,9 @@ def _set_reader_fields(
             identity it was resolved by, by the time it is written.
         InvalidFieldValue: If a value is not one the Library defines.
         ValueError: If a field is not the reader's to set, or a value is null.
-        FrontmatterUnreadable: If the note's frontmatter cannot be parsed, or
-            the file is not UTF-8.
+        FrontmatterUnreadable: If the note's frontmatter cannot be parsed,
+            the file is not UTF-8, or a tag change meets tags that are not a
+            list. Each is the note's to fix, and a queued change waits for it.
         OSError: If the note is there but cannot be opened - locked,
             read-only, or denied. Nothing is written.
         NoteWriteFailed: If the write failed partway and the note could not be
@@ -1243,7 +1245,13 @@ def _set_reader_fields(
                 # now - a note renamed away and another saved in its place.
                 raise NoteMoved(f"No Book Note holds the id {holding!r}.")
         if add or remove:
-            tags = apply_tag_changes(current.get("tags"), add, remove)
+            try:
+                tags = apply_tag_changes(current.get("tags"), add, remove)
+            except InvalidFieldValue as exc:
+                # The note's tags, not the change asked for: a queued change
+                # rejected for it could never be retried once the note is
+                # fixed. Unreadable frontmatter is what waits (#270 review).
+                raise FrontmatterUnreadable(f"{path.name}: {exc}") from None
             if tags != current.get("tags"):
                 written["tags"] = tags
         if stamp and stamp not in fields and not current.get(stamp):

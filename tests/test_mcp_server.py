@@ -1051,6 +1051,85 @@ def test_a_remote_tag_change_applies_to_the_note_as_sync_finds_it(
     ]
 
 
+_TAGS_OBSIDIAN_READS = [
+    "reread",
+    "2026-12",
+    "2026/12",
+    "_",
+    "a/b-c",
+    "#review",
+    "Sci-Fi",
+]
+_NOT_TAGS = ["1984", "#1984", "to read", "a!b", "a.b", ""]
+
+
+@pytest.mark.parametrize("tag", _TAGS_OBSIDIAN_READS)
+def test_any_tag_obsidian_reads_can_be_added(shelved: Path, tag: str) -> None:
+    # Given Dune
+    # When the model adds a tag Obsidian reads as one - not digits alone, so
+    # `2026-12` is one, which the schema once refused (#270 review)
+    answer = call("update_book", {"libris_id": _libris_id("Dune"), "add_tags": [tag]})
+
+    # Then it is written
+    assert not answer.is_error, text(answer)
+    assert payload(answer)["book"]["tags"] == [tag.removeprefix("#")]
+
+
+@pytest.mark.parametrize("tool", ["add_book", "update_book"])
+def test_the_schema_and_the_library_agree_on_what_a_tag_is(
+    shelved: Path, tool: str
+) -> None:
+    # Given the pattern a model reads, and the check the Library writes by
+    import re
+
+    from libris.note_format import InvalidFieldValue, read_tag_change
+
+    schema = {t.name: t for t in list_tools()}[tool].input_schema["properties"]
+    (branch,) = [b for b in schema["add_tags"]["anyOf"] if b.get("type") == "array"]
+    pattern = re.compile(branch["items"]["pattern"])
+
+    def library_accepts(tag: str) -> bool:
+        try:
+            read_tag_change("add_tags", [tag])
+        except InvalidFieldValue:
+            return False
+        return True
+
+    # Then for every tag, each says the same: two statements of one rule drift
+    # unless something holds them together, and they had (#270 review)
+    for tag in _TAGS_OBSIDIAN_READS + _NOT_TAGS:
+        assert bool(pattern.search(tag)) == library_accepts(tag), tag
+
+
+def test_a_queued_tag_change_waits_for_tags_the_note_must_fix(shelved: Path) -> None:
+    # Given Dune, whose tags were saved as a number - no list to change
+    path = _tag("Dune", [])
+    from libris.markdown import set_frontmatter_fields
+
+    set_frontmatter_fields(path, {"tags": 42})
+    shelf.forget_indexes()
+    server, intents = queuing(ReplicaStore.from_shelf(shelved))
+    dune = _libris_id("Dune")
+    answer = payload(
+        call("update_book", {"libris_id": dune, "add_tags": ["reread"]}, server=server)
+    )
+
+    # When sync meets it
+    report = apply_pending(shelved, intents)
+
+    # Then it waits rather than being rejected: the change was fine, the note is
+    # what needs fixing, and a rejected change is never tried again (#270 review)
+    assert report.rejected == []
+    assert [s.intent_id for s in report.waiting] == [answer["intent_id"]]
+
+    # And once the reader fixes the tags, the next sync applies it
+    set_frontmatter_fields(path, {"tags": ["review"]})
+    shelf.forget_indexes()
+    report = apply_pending(shelved, intents)
+    assert [s.intent_id for s in report.applied] == [answer["intent_id"]]
+    assert {"review", "reread"} <= set(_tags_on_disk(path))
+
+
 def test_a_local_add_writes_the_tags_it_was_given(
     shelved: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

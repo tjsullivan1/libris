@@ -58,7 +58,10 @@ Rating = Annotated[int, Field(ge=1, le=5, description="Out of 5.")]
 Tag = Annotated[
     str,
     Field(
-        pattern=r"^#?[\w/-]*[^\W\d][\w/-]*$",
+        # Any character that is not a digit satisfies "not digits alone":
+        # `2026-12` is a tag to Obsidian. Kept in step with read_tag_change by
+        # a test that runs both over the same tags (#270 review).
+        pattern=r"^#?[\w/-]*(?:[^\W\d]|[/-])[\w/-]*$",
         description="An Obsidian tag: letters, digits, _ - /, no spaces.",
     ),
 ]
