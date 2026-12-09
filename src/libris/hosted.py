@@ -310,6 +310,15 @@ _STARTUP_LOG = logging.getLogger("uvicorn.error")
 # stable ones.
 _URL_ATTRIBUTES = ("http.url", "http.target", "url.full")
 
+# When this process started, near enough: uvicorn imports this module first.
+_PROCESS_STARTED = time.monotonic()
+
+# How long the replica had been up when a request reached it. A request served
+# within seconds of the start is the one that woke the app from zero, or arrived
+# while it was waking, and those are the requests whose callers waited for a
+# cold start (#274, ADR 0037).
+REPLICA_UPTIME = "libris.replica.uptime_s"
+
 
 def drop_query_strings(span: Any, scope: Scope) -> None:
     """Keep a request's query string out of its span.
@@ -331,6 +340,17 @@ def drop_query_strings(span: Any, scope: Scope) -> None:
             span.set_attribute(name, value.split("?", 1)[0])
     if "url.query" in attributes:
         span.set_attribute("url.query", "")
+
+
+def describe_request(span: Any, scope: Scope) -> None:
+    """Shape a request span: no query string, and the replica's uptime.
+
+    Args:
+        span: The request span, already holding the URL attributes.
+        scope: The ASGI scope.
+    """
+    drop_query_strings(span, scope)
+    span.set_attribute(REPLICA_UPTIME, round(time.monotonic() - _PROCESS_STARTED, 1))
 
 
 def export_to_azure_monitor(connection_string: str) -> None:
@@ -402,7 +422,7 @@ def instrument(
         excluded_urls=UNTRACED_URLS,
         # One span per ASGI message would triple the count for nothing.
         exclude_spans=["receive", "send"],
-        server_request_hook=drop_query_strings,
+        server_request_hook=describe_request,
     )
     return True
 

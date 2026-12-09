@@ -34,6 +34,7 @@ from libris import service  # noqa: E402
 from libris.api import BookCandidate  # noqa: E402
 from libris.cosmos_store import CosmosStore, push_shelf  # noqa: E402
 from libris.hosted import (  # noqa: E402
+    REPLICA_UPTIME,
     TELEMETRY_CONNECTION_STRING,
     UNTRACED_URLS,
     HostedConfigError,
@@ -1158,7 +1159,7 @@ def signed_in(
 
 
 def test_two_requests_spending_one_refresh_token_at_once_end_the_sign_in(
-    google: FakeGoogle, store: MemoryAuthStore
+    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
 ) -> None:
     # Given a refresh token, and two requests that both read it unspent before
     # either marks it spent
@@ -1188,8 +1189,14 @@ def test_two_requests_spending_one_refresh_token_at_once_end_the_sign_in(
             group.start_soon(spend)
 
     # When they race
-    anyio.run(race)
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        anyio.run(race)
     store.between_read_and_write = lambda kind, key: None
+
+    # Then the loser is logged as a race, not as a replay: no request presented
+    # the token after it was spent, and #274 needs the two told apart
+    assert "token refresh_race" in caplog.text
+    assert "token refresh_replayed" not in caplog.text
 
     # Then at least one is refused as a replay, and nothing from the sign-in
     # still works: two parties held one token. Which order the rest happens
@@ -1914,6 +1921,108 @@ def test_a_sign_in_leaves_no_query_string_in_its_traces(
         if isinstance(value, str) and ("?" in value or "code=" in value)
     ]
     assert leaked == []
+
+
+def token_decisions(spans) -> list[dict]:
+    """What each `/token` request decided, in order, as its span recorded it."""
+    return [
+        {
+            name.removeprefix("libris.oauth."): value
+            for name, value in span.attributes.items()
+            if name.startswith("libris.oauth.")
+        }
+        for span in spans.get_finished_spans()
+        if span.name == "POST /token"
+    ]
+
+
+def test_a_replayed_refresh_token_is_traced_as_a_replay(
+    traced_client: tuple[TestClient, list[str]], spans, store: MemoryAuthStore
+) -> None:
+    # Given a client that signed in and refreshed once
+    client, _ = traced_client
+    client_id, issued = tokens(client)
+    renewed = refresh(client, client_id, issued["refresh_token"])
+    assert renewed.status_code == 200, renewed.text
+
+    # When it presents the refresh token it already spent, and then the one it
+    # was given in its place
+    assert refresh(client, client_id, issued["refresh_token"]).status_code == 400
+    assert (
+        refresh(client, client_id, renewed.json()["refresh_token"]).status_code == 400
+    )
+
+    # Then each request says what was decided, for which client, in which sign-in
+    decisions = token_decisions(spans)
+    assert [d["outcome"] for d in decisions] == [
+        "signed_in",
+        "refreshed",
+        "refresh_replayed",
+        "grant_gone",
+    ]
+    assert {d["client_name"] for d in decisions} == {"Claude"}
+    assert {d["client_id"] for d in decisions} == {client_id}
+    assert len({d["grant"] for d in decisions}) == 1
+    # And the replay says how long after the rotation it came
+    assert decisions[2]["replayed_after_s"] >= 0
+    assert decisions[1]["token_age_s"] >= 0
+
+
+def test_a_token_decision_names_no_credential(
+    traced_client: tuple[TestClient, list[str]], spans, store: MemoryAuthStore
+) -> None:
+    # Given a client that signed in, refreshed, and replayed its old token
+    client, _ = traced_client
+    client_id, issued = tokens(client)
+    grants = [key for kind, key in store.records if kind == "grant"]
+    renewed = refresh(client, client_id, issued["refresh_token"]).json()
+    refresh(client, client_id, issued["refresh_token"])
+
+    # Then no attribute holds a token, or the grant's own id, which is a key
+    # in the store
+    secrets_held = [
+        issued["refresh_token"],
+        issued["access_token"],
+        renewed["refresh_token"],
+        renewed["access_token"],
+        *grants,
+    ]
+    values = [
+        str(value)
+        for span in spans.get_finished_spans()
+        for value in span.attributes.values()
+    ]
+    assert grants
+    assert [v for v in values for s in secrets_held if s in v] == []
+
+
+def test_an_unknown_refresh_token_is_traced_as_unknown(
+    traced_client: tuple[TestClient, list[str]], spans
+) -> None:
+    # Given a registered client
+    client, _ = traced_client
+    client_id = register(client)
+
+    # When it presents a refresh token Libris never issued
+    assert refresh(client, client_id, "never-issued").status_code == 400
+
+    # Then the refusal says so
+    assert [d["outcome"] for d in token_decisions(spans)] == ["refresh_unknown"]
+
+
+def test_every_request_records_how_long_the_replica_had_been_up(
+    traced_client: tuple[TestClient, list[str]], spans
+) -> None:
+    # Given an app that sends its traces somewhere
+    client, _ = traced_client
+
+    # When a request arrives
+    register(client)
+
+    # Then its span says how long the process had been running, which is how a
+    # request that waited on a cold start is told apart
+    (span,) = [s for s in spans.get_finished_spans() if s.name == "POST /register"]
+    assert span.attributes[REPLICA_UPTIME] >= 0
 
 
 @pytest.mark.parametrize(

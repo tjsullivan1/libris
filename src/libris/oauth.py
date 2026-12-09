@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import secrets
 import threading
 import time
@@ -48,6 +49,7 @@ from mcp.server.auth.provider import (
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from opentelemetry import trace
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
@@ -97,6 +99,44 @@ _PAGE_HEADERS = {
     # Origin on the consent POST and still sends no Referer to Google.
     "Referrer-Policy": "same-origin",
 }
+
+
+# What `/token` decided, and why, for each request (#274). Every refusal used to
+# reach telemetry only as "400", so a sign-out ended by reuse detection looked
+# the same as one ended by a lost grant, and telling them apart took a pass over
+# the auth store. Nothing recorded here is a credential: the client's id and
+# name are public, and a grant is named by a hash of its id.
+DECISION_ATTRIBUTE = "libris.oauth.outcome"
+_TOKEN_LOG = logging.getLogger("libris.oauth")
+
+
+def _token_decision(outcome: str, **details: str | int | None) -> None:
+    """Record a `/token` decision on the request's span and in the log.
+
+    The log line reaches the container's console output by itself, so a
+    decision is on record even when its span never reaches Application
+    Insights (#274 found a refresh that changed the store but left no span).
+
+    Args:
+        outcome: What was decided, such as `refreshed` or `refresh_replayed`.
+        **details: More about it, each recorded as `libris.oauth.<name>`. None
+            values are left out.
+    """
+    present = {name: value for name, value in details.items() if value is not None}
+    span = trace.get_current_span()
+    span.set_attribute(DECISION_ATTRIBUTE, outcome)
+    for name, value in present.items():
+        span.set_attribute(f"libris.oauth.{name}", value)
+    _TOKEN_LOG.info(
+        "token %s %s",
+        outcome,
+        " ".join(f"{name}={value}" for name, value in present.items()),
+    )
+
+
+def _grant_label(grant: str) -> str:
+    """A grant's name in telemetry: enough to follow one sign-in, not its id."""
+    return hashlib.sha256(grant.encode()).hexdigest()[:12]
 
 
 class SignInFailed(Exception):
@@ -378,6 +418,14 @@ class _Refresh(RefreshToken):
     """
 
     grant: str
+
+
+def _who(client: OAuthClientInformationFull) -> dict[str, str]:
+    """The client a decision was about, as telemetry names it."""
+    return {
+        "client_id": client.client_id or "",
+        "client_name": client.client_name or "",
+    }
 
 
 def _hash(token: str) -> str:
@@ -699,9 +747,11 @@ class LibrisAuthProvider:
     ) -> AuthorizationCode | None:
         record = await self._get("code", _hash(authorization_code))
         if record is None:
+            _token_decision("code_unknown", **_who(client))
             return None
         code = AuthorizationCode.model_validate({**record, "code": authorization_code})
         if code.client_id != client.client_id or code.expires_at <= self._clock():
+            _token_decision("code_refused", **_who(client))
             return None
         return code
 
@@ -709,22 +759,36 @@ class LibrisAuthProvider:
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
         if await self._take("code", _hash(authorization_code.code)) is None:
+            _token_decision("code_reused", **_who(client))
             raise TokenError("invalid_grant", "The authorization code was already used")
         subject = authorization_code.subject or ""
         grant, expires_at = await self._new_grant(client, subject)
-        return await self._issue(
+        issued = await self._issue(
             client, subject, authorization_code.scopes, grant, expires_at
         )
+        _token_decision("signed_in", **_who(client), grant=_grant_label(grant))
+        return issued
 
     async def load_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: str
     ) -> "_Refresh | None":
         record = await self._get("refresh", _hash(refresh_token))
-        if (
-            record is None
-            or record["client_id"] != client.client_id
-            or await self._get("grant", record.get("grant", "")) is None
-        ):
+        if record is None:
+            # Never issued, or past its expiry and so read as absent.
+            _token_decision("refresh_unknown", **_who(client))
+            return None
+        grant = record.get("grant", "")
+        details = {
+            **_who(client),
+            "grant": _grant_label(grant),
+            "token_age_s": self._token_age(record),
+        }
+        if record["client_id"] != client.client_id:
+            _token_decision("refresh_wrong_client", **details)
+            return None
+        if await self._get("grant", grant) is None:
+            # The sign-in is over: revoked, or ended by an earlier replay.
+            _token_decision("grant_gone", **details)
             return None
         return _Refresh(
             token=refresh_token,
@@ -745,10 +809,24 @@ class LibrisAuthProvider:
         # nothing changed it since it was read. The marker stays for the rest
         # of the token's life, so a later replay is recognised rather than
         # looking like a token that never existed.
+        now = self._now()
+        details = {
+            **_who(client),
+            "grant": _grant_label(refresh_token.grant),
+            "token_age_s": self._token_age(
+                {"expires_at": refresh_token.expires_at or 0}
+            ),
+        }
+        # The first spend is timestamped and later ones keep it, so a replay
+        # can say how long after the rotation it came (#274).
         before = await self._transition(
             "refresh",
             _hash(refresh_token.token),
-            lambda record: {**record, "spent": True},
+            lambda record: {
+                **record,
+                "spent": True,
+                "spent_at": record.get("spent_at", now),
+            },
             int(refresh_token.expires_at or 0),
         )
         if before is None or before.get("spent"):
@@ -758,8 +836,18 @@ class LibrisAuthProvider:
             # the whole sign-in ends (RFC 9700 4.14.2). Refusing only this
             # request would leave whoever won holding a live successor.
             await self._delete("grant", refresh_token.grant)
+            if before is None:
+                _token_decision("refresh_race", **details)
+            else:
+                spent_at = before.get("spent_at")
+                _token_decision(
+                    "refresh_replayed",
+                    **details,
+                    replayed_after_s=None if spent_at is None else now - spent_at,
+                )
             raise TokenError("invalid_grant", "This refresh token was reused")
         if not self._is_allowed(before["subject"]):
+            _token_decision("account_not_allowed", **details)
             raise TokenError(
                 "invalid_grant", "This account can no longer use this Library"
             )
@@ -774,14 +862,17 @@ class LibrisAuthProvider:
             expires_at,
         )
         if extended is None:
+            _token_decision("grant_revoked_during_refresh", **details)
             raise TokenError("invalid_grant", "This sign-in was revoked")
-        return await self._issue(
+        issued = await self._issue(
             client,
             before["subject"],
             scopes or before["scopes"],
             refresh_token.grant,
             expires_at,
         )
+        _token_decision("refreshed", **details)
+        return issued
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         try:
@@ -939,6 +1030,11 @@ class LibrisAuthProvider:
 
     def _now(self) -> int:
         return int(self._clock())
+
+    def _token_age(self, record: dict) -> int:
+        """Seconds since a refresh token was issued, from the expiry it was given."""
+        issued_at = int(record.get("expires_at", 0)) - REFRESH_TOKEN_SECONDS
+        return self._now() - issued_at
 
     # The store is synchronous (the Cosmos client is), so its calls run in a
     # worker thread rather than blocking the event loop.
