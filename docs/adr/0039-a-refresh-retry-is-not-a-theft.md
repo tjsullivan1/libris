@@ -134,5 +134,6 @@ the case that signs people out today.
 - #276 (longer access tokens) and #277 (shorter cold starts) are no longer needed to keep anyone
   signed in. They remain ways to make a wake-up less frequent or shorter.
 - Telemetry (#274's table in infra/README.md) gains `refresh_retried`, with `retried_after_s` and
-  whether it repeated or replaced, and loses `refresh_race`. `refresh_replayed` now means a token at
-  least two rotations old, or one whose successor was used.
+  whether it repeated or replaced, and loses `refresh_race`. `refresh_replayed` now means any
+  token of the grant that is neither `current` nor `previous`: one two or more rotations old, one
+  whose successor was used, or a successor that a late retry replaced.
