@@ -722,13 +722,24 @@ def read_tags(value: object) -> list[str]:
     ]
 
 
+def _tag_key(tag: object) -> str:
+    """What a tag is compared by: trimmed, without a leading `#`, case folded.
+
+    A note may hold `#review`, as `libris add --tags '#review'` writes it, and
+    a change names it as `review`. Compared as written, the removal missed it
+    and an addition wrote a second spelling beside it (#270 review).
+    """
+    return str(tag).strip().removeprefix("#").casefold()
+
+
 def apply_tag_changes(
     current: object, add: Sequence[str] = (), remove: Sequence[str] = ()
 ) -> list[object] | None:
     """A note's tags with a tag change applied.
 
-    Matched without regard to case, as Obsidian matches tags, and by text, so
-    removing `1` takes out a tag YAML read as the number 1. Every tag the change
+    Matched without regard to case, as Obsidian matches tags, without a
+    leading `#`, and by text, so removing `1` takes out a tag YAML read as the
+    number 1. Every tag the change
     does not name is kept as it was, in its place.
 
     Args:
@@ -751,10 +762,10 @@ def apply_tag_changes(
             f"The note's tags hold {tags!r}, which is not a list of tags, so they "
             "cannot be changed tag by tag. Fix them in Obsidian first."
         )
-    removing = {tag.casefold() for tag in remove}
-    kept = [tag for tag in tags if str(tag).casefold() not in removing]
-    held = {str(tag).casefold() for tag in kept}
-    kept.extend(tag for tag in add if tag.casefold() not in held)
+    removing = {_tag_key(tag) for tag in remove}
+    kept = [tag for tag in tags if _tag_key(tag) not in removing]
+    held = {_tag_key(tag) for tag in kept}
+    kept.extend(tag for tag in add if _tag_key(tag) not in held)
     return kept or None
 
 

@@ -168,13 +168,18 @@ class Book(BaseModel):
     priority: str | None = None
     rating: str | None = None
     franchise: str | None = None
-    consumed_via: list[str] = []
+    # None where the note was not read - a queued write's answer - rather than
+    # an empty list, which would say the book has none (#270 review).
+    consumed_via: list[str] | None = None
     date_started: str | None = None
     date_finished: str | None = None
     referred_by: str | None = None
-    tags: list[str] = Field(
-        default=[],
-        description="The reader's own tags. OSK's type tags are left out.",
+    tags: list[str] | None = Field(
+        default=None,
+        description=(
+            "The reader's own tags; OSK's type tags are left out. Null when the "
+            "note was not read, as for a queued change."
+        ),
     )
     path: str | None = Field(
         default=None,

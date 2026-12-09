@@ -1051,6 +1051,44 @@ def test_a_remote_tag_change_applies_to_the_note_as_sync_finds_it(
     ]
 
 
+def test_a_tag_written_with_its_hash_is_the_same_tag(shelved: Path) -> None:
+    # Given Dune holding `#review`, as `libris add --tags '#review'` writes it
+    path = _tag("Dune", ["#review", "Sci-Fi"])
+    dune = _libris_id("Dune")
+
+    # When the model adds `review`, then removes it
+    added = payload(call("update_book", {"libris_id": dune, "add_tags": ["review"]}))
+    removed = payload(
+        call("update_book", {"libris_id": dune, "remove_tags": ["review"]})
+    )
+
+    # Then the add found it already held, and the removal took it out: compared
+    # as written, one wrote a second spelling and the other missed (#270 review)
+    assert added["book"]["tags"] == ["#review", "Sci-Fi"]
+    assert removed["book"]["tags"] == ["Sci-Fi"]
+    assert "#review" not in _tags_on_disk(path)
+
+
+def test_a_queued_answer_does_not_claim_the_book_has_no_tags(shelved: Path) -> None:
+    # Given Dune, tagged for review, and a remote server that can queue
+    _tag("Dune", ["review"])
+    server, _ = queuing(ReplicaStore.from_shelf(shelved))
+
+    # When the model queues an unrelated change
+    answer = payload(
+        call(
+            "update_book",
+            {"libris_id": _libris_id("Dune"), "priority": "30 - High"},
+            server=server,
+        )
+    )
+
+    # Then the lists it did not read are unknown, not empty: an empty list says
+    # the book has none, and Dune has `review` (#270 review)
+    assert answer["book"]["tags"] is None
+    assert answer["book"]["consumed_via"] is None
+
+
 _TAGS_OBSIDIAN_READS = [
     "reread",
     "2026-12",
