@@ -752,7 +752,7 @@ wheels = [
 
 [[package]]
 name = "libris"
-version = "0.32.0"
+version = "0.33.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
@@ -770,6 +770,7 @@ hosted = [
     { name = "azure-monitor-opentelemetry" },
     { name = "cryptography" },
     { name = "mcp" },
+    { name = "opentelemetry-api" },
     { name = "opentelemetry-instrumentation-asgi" },
     { name = "uvicorn" },
 ]
@@ -811,6 +812,7 @@ requires-dist = [
     { name = "libris", extras = ["mcp"], marker = "extra == 'hosted'" },
     { name = "libris", extras = ["sync"], marker = "extra == 'hosted'" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.2.0" },
+    { name = "opentelemetry-api", marker = "extra == 'hosted'", specifier = ">=1.20" },
     { name = "opentelemetry-instrumentation-asgi", marker = "extra == 'hosted'", specifier = ">=0.50b0" },
     { name = "python-ulid", specifier = ">=4.0.1" },
     { name = "pyyaml", specifier = ">=6.0.3" },

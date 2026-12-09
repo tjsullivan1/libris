@@ -280,6 +280,45 @@ The SDK's tool span is a server span, so it is a row in `AppRequests` like the `
 sits in. The two share an `OperationId`, which also finds any Cosmos call the tool made, in
 `AppDependencies`, along with its Google Books calls.
 
+### Why a sign-in ended
+
+Each `POST /token` span says what Libris decided, in `libris.oauth.outcome`, and for which client
+(`client_name`, `client_id`) and sign-in (`grant`, a hash of the grant's id) (#274). A successful
+call is `signed_in` (a code exchanged) or `refreshed`. Refusals:
+
+| Outcome | Meaning |
+|---|---|
+| `refresh_replayed` | A spent refresh token came back. The sign-in is ended. `replayed_after_s` says how long after its rotation. |
+| `refresh_race` | Two requests spent one token at once, and this one lost. The sign-in is ended. |
+| `grant_gone` | The token is fine, but its sign-in already ended: revoked, or ended by an earlier replay. |
+| `refresh_unknown` | No such refresh token, or it expired. |
+| `refresh_wrong_client`, `account_not_allowed`, `grant_revoked_during_refresh` | As named. |
+| `code_unknown`, `code_refused`, `code_reused` | The authorization code couldn't be exchanged. |
+| `refused_by_sdk` | The MCP SDK refused before or after asking Libris: failed client authentication, or a code exchanged with the wrong PKCE verifier. `error` is the OAuth error code it sent. |
+
+Every request span also carries `libris.replica.uptime_s`, the seconds since the process started.
+A request served within a few seconds of the start waited on a cold start (ADR 0037).
+
+```kusto
+AppRequests
+| where TimeGenerated > ago(7d) and Name == "POST /token"
+| extend p = parse_json(Properties)
+| project TimeGenerated, ResultCode, Outcome = tostring(p["libris.oauth.outcome"]),
+    Client = tostring(p["libris.oauth.client_name"]), Grant = tostring(p["libris.oauth.grant"]),
+    TokenAge = toint(p["libris.oauth.token_age_s"]), ReplayAfter = toint(p["libris.oauth.replayed_after_s"]),
+    Uptime = todouble(p["libris.replica.uptime_s"])
+| order by TimeGenerated asc
+```
+
+The same decisions are logged to the container's console as `token <outcome> <details>`, so one
+is on record even if its span never reaches Application Insights:
+
+```kusto
+ContainerAppConsoleLogs_CL
+| where TimeGenerated > ago(7d) and Log_s has "token "
+| project TimeGenerated, Log_s
+```
+
 No query string is recorded. The sign-in carries credentials there: Google's authorization code,
 the PKCE challenge, the pending consent. A request span keeps only its path, and the Google Books
 API key travels in a header rather than the URL, so it doesn't appear in spans, errors or logs.
