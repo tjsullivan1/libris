@@ -87,6 +87,7 @@ from .note_format import (
     READER_SECTION,
     STATUS_VALUES,
     InvalidFieldValue,
+    apply_tag_changes,
     escape_template_syntax,
     load_book_frontmatter,
     normalize_field_value,
@@ -1053,19 +1054,14 @@ def _append_auto_enrich_note(
     if split is not None:
         data = load_book_frontmatter(split[0])
         if isinstance(data, dict):
-            tags = data.get("tags")
-            if isinstance(tags, str):
-                # Convert string tag to list (lowercase) and add review
-                tag_list = [t.strip().lower() for t in tags.split(",") if t.strip()]
-                if "review" not in tag_list:
-                    tag_list.append("review")
-                data["tags"] = tag_list
-            elif isinstance(tags, list):
-                existing = [t.lower() for t in tags if isinstance(t, str)]
-                if "review" not in existing:
-                    tags.append("review")
-            else:
-                data["tags"] = ["review"]
+            # The one way a tag is added (#269). The loader has already made a
+            # string of tags a list, so there is no string case to handle here.
+            try:
+                data["tags"] = apply_tag_changes(data.get("tags"), add=["review"])
+            except InvalidFieldValue:
+                # Tags that are not a list are not this command's to replace;
+                # the callout below still asks for the review.
+                pass
             # The body goes back as it was read, leading newlines and all (#99).
             content = render_book_note(data, split[1], on_disk=split[0])
 

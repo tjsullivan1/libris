@@ -637,6 +637,127 @@ def _tag_list(tags: str) -> list[str]:
     return [tag.strip() for tag in tags.split(",") if tag.strip()]
 
 
+# A tag change, rather than a value for `tags` (#269). A write that set `tags`
+# replaced them whole, and a Surface whose caller is a model cannot see what it
+# would replace: 260 notes carry the reader's own `review`. So the tools name
+# tags to add and tags to remove, applied against the note as the write reads
+# it - which is also what lets a queued change travel as a delta, applied at
+# sync rather than against the replica's older copy.
+TAG_ADDITIONS = "add_tags"
+TAG_REMOVALS = "remove_tags"
+TAG_CHANGES = frozenset({TAG_ADDITIONS, TAG_REMOVALS})
+
+# Obsidian's own rule for a tag: letters, digits, `_`, `-` and `/`, and not
+# digits alone - `#1984` is not a tag to Obsidian, which is why the Shelf's
+# integer `tags: [1]` entries show as nothing there.
+_TAG = re.compile(r"[\w/-]+")
+
+
+def read_tag_change(field: str, value: object) -> list[str]:
+    """Read the tags a tag change names, or refuse them.
+
+    A leading `#` is dropped, as a person writing a tag in prose includes it.
+
+    Args:
+        field: `add_tags` or `remove_tags`.
+        value: The tags as given: a list of strings.
+
+    Returns:
+        The tags, trimmed, each once.
+
+    Raises:
+        InvalidFieldValue: If the value is not a list of tags, a tag is not one
+            Obsidian would read as a tag, or it is one of OSK's type tags, which
+            every note carries and no write changes. Digits alone are refused
+            for an addition only: a removal has to be able to name the stray
+            numeric tags a note may already hold.
+    """
+    if not isinstance(value, list):
+        raise InvalidFieldValue(f"{field} takes a list of tags, not {value!r}.")
+    tags: list[str] = []
+    for item in value:
+        tag = item.strip().removeprefix("#") if isinstance(item, str) else item
+        if not isinstance(tag, str) or not _TAG.fullmatch(tag):
+            raise InvalidFieldValue(
+                f"Invalid tag in {field}: {item!r}. A tag is letters, digits, "
+                "'_', '-' and '/', with no spaces."
+            )
+        if field == TAG_ADDITIONS and tag.isdigit():
+            raise InvalidFieldValue(
+                f"Invalid tag in {field}: {item!r}. Obsidian does not read digits "
+                "alone as a tag."
+            )
+        if tag.casefold() in (t.casefold() for t in TYPE_TAGS):
+            raise InvalidFieldValue(
+                f"{tag!r} is one of OSK's type tags, which every Book Note carries "
+                "and Libris writes itself."
+            )
+        if tag.casefold() not in (t.casefold() for t in tags):
+            tags.append(tag)
+    return tags
+
+
+def read_tags(value: object) -> list[str]:
+    """Read a note's `tags` into the reader's tags, as text.
+
+    For reporting them. The loader has already taken out OSK's type tags; a
+    numeric tag YAML read as a number is given back as the text it was.
+
+    Args:
+        value: The `tags` value as loaded.
+
+    Returns:
+        Each tag as text, blanks dropped. Anything that is not a list or a
+        string names none.
+    """
+    value = _readers_tags(value)
+    if not isinstance(value, list):
+        return []
+    return [
+        str(tag).strip()
+        for tag in value
+        if isinstance(tag, (str, int))
+        and not isinstance(tag, bool)
+        and str(tag).strip()
+    ]
+
+
+def apply_tag_changes(
+    current: object, add: Sequence[str] = (), remove: Sequence[str] = ()
+) -> list[object] | None:
+    """A note's tags with a tag change applied.
+
+    Matched without regard to case, as Obsidian matches tags, and by text, so
+    removing `1` takes out a tag YAML read as the number 1. Every tag the change
+    does not name is kept as it was, in its place.
+
+    Args:
+        current: The note's `tags` as loaded, type tags already taken out.
+        add: Tags to add, unless the note has them.
+        remove: Tags to take out.
+
+    Returns:
+        The tags, or None when none are left.
+
+    Raises:
+        InvalidFieldValue: If the note's `tags` is neither a list nor a string,
+            so there is no list to change.
+    """
+    tags = _readers_tags(current)
+    if tags is None:
+        tags = []
+    if not isinstance(tags, list):
+        raise InvalidFieldValue(
+            f"The note's tags hold {tags!r}, which is not a list of tags, so they "
+            "cannot be changed tag by tag. Fix them in Obsidian first."
+        )
+    removing = {tag.casefold() for tag in remove}
+    kept = [tag for tag in tags if str(tag).casefold() not in removing]
+    held = {str(tag).casefold() for tag in kept}
+    kept.extend(tag for tag in add if tag.casefold() not in held)
+    return kept or None
+
+
 def _readers_tags(tags: object) -> object:
     """The reader's own tags, with OSK's type tags taken out.
 

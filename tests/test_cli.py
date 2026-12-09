@@ -3253,6 +3253,28 @@ def test_the_auto_enrich_callout_refuses_a_note_edited_while_it_was_written(
     assert "Typed in Obsidian." in path.read_text(encoding="utf-8")
 
 
+def test_the_review_tag_joins_the_readers_tags_as_they_wrote_them(tmp_path):
+    # Given a note whose tags the reader wrote as one string, capitalised
+    from libris import cli as cli_module
+    from libris.note_format import load_book_frontmatter
+
+    path = tmp_path / "Dune.md"
+    path.write_text(
+        "---\ntitle: Dune\ntags: Sci-Fi, Favourite\n---\n\n## Notes\n",
+        encoding="utf-8",
+    )
+
+    # When auto-enrichment flags it for review
+    cli_module._append_auto_enrich_note(path, "Dune", "dune")
+
+    # Then `review` is added and the reader's tags are kept as written. The
+    # code that adds it once lowercased a string's tags in a branch the loader
+    # had already made unreachable; this pins what the reader sees (#269).
+    content = path.read_text(encoding="utf-8")
+    tags = load_book_frontmatter(content.split("---\n")[1])["tags"]
+    assert sorted(tags) == ["Favourite", "Sci-Fi", "review"]
+
+
 def test_auto_enrichment_counts_a_book_whose_callout_was_refused_as_enriched(
     monkeypatch, tmp_path
 ):

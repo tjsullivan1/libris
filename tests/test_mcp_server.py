@@ -757,26 +757,25 @@ def test_add_book_takes_every_reading_field_update_book_does(shelved: Path) -> N
 
     # Then whatever can be changed can also be set on the way in. A queued add
     # cannot be updated until sync, so a field only update_book takes is one a
-    # remote conversation cannot set at all - rating was (#265).
-    assert updates - {"libris_id"} <= adds
+    # remote conversation cannot set at all - rating was (#265). Removing a tag
+    # is the exception: a new book has none to remove.
+    assert updates - {"libris_id", "remove_tags"} <= adds
 
 
 @pytest.mark.parametrize("tool", ["add_book", "update_book"])
-def test_the_write_tools_take_every_reader_field_but_tags(
-    shelved: Path, tool: str
-) -> None:
+def test_the_write_tools_take_every_reader_field(shelved: Path, tool: str) -> None:
     # Given the Library's own list of what a reader may set
-    from libris.note_format import READER_FIELDS
+    from libris.note_format import READER_FIELDS, TAG_ADDITIONS
 
     # When a write tool's schema is read
     taken = set({t.name: t for t in list_tools()}[tool].input_schema["properties"])
 
     # Then it takes every one of them, so a field added to READER_FIELDS fails
-    # here until a tool takes it or is excused by name. referred_by was missing
-    # for no stated reason (#267). Tags are excused: a write replaces them
-    # whole, and a model setting one would drop the reader's `review` tag,
-    # which 260 notes carry and the tools never show.
+    # here until a tool takes it. referred_by was missing for no stated reason
+    # (#267). Tags are taken as additions, never whole: a write that set them
+    # would drop the reader's `review` tag, which 260 notes carry (#269).
     assert READER_FIELDS - {"tags"} <= taken
+    assert TAG_ADDITIONS in taken
     assert "tags" not in taken
 
 
@@ -904,6 +903,224 @@ def test_a_remote_add_carries_its_referral_through_sync(
     shelf.forget_indexes()
     found = payload(call("search_library", {"query": "mistborn"}))
     assert [b["referred_by"] for b in found["books"]] == ["The White Coat Investor"]
+
+
+# --- tags, added and removed by name (#269) ---
+
+
+def _tag(title: str, tags: list[object]) -> Path:
+    """Give a book these tags, as a person would in Obsidian, and return its note."""
+    from libris.markdown import set_frontmatter_fields
+
+    found = payload(call("search_library", {"query": title}))
+    (book,) = [b for b in found["books"] if b["title"] == title]
+    path = Path(book["path"])
+    set_frontmatter_fields(path, {"tags": tags})
+    shelf.forget_indexes()
+    return path
+
+
+def _tags_on_disk(path: Path) -> list[object]:
+    """The tags as the file holds them, type tags and all."""
+    import yaml
+
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---\n")[1])["tags"]
+
+
+def test_a_search_reports_the_readers_tags_and_not_the_type_tags(shelved: Path) -> None:
+    # Given Dune, tagged by its reader, and carrying OSK's type tags as every note does
+    path = _tag("Dune", ["review", "Sci-Fi"])
+    assert "type/book" in _tags_on_disk(path)
+
+    # When it is searched for
+    found = payload(call("search_library", {"query": "dune"}))
+
+    # Then the model sees the reader's tags, which a change would act on, and
+    # nothing of OSK's
+    assert [b["tags"] for b in found["books"]] == [["review", "Sci-Fi"]]
+
+
+def test_adding_a_tag_keeps_the_ones_the_reader_set(shelved: Path) -> None:
+    # Given Dune, which its reader tagged for review
+    path = _tag("Dune", ["review"])
+
+    # When the model adds a tag
+    answer = payload(
+        call("update_book", {"libris_id": _libris_id("Dune"), "add_tags": ["reread"]})
+    )
+
+    # Then the reader's tag is still there beside it, and so are OSK's - a write
+    # that set tags whole would have dropped `review`
+    assert sorted(answer["book"]["tags"]) == ["reread", "review"]
+    assert {"review", "reread", "type/book"} <= set(_tags_on_disk(path))
+
+
+def test_removing_a_tag_takes_only_that_one(shelved: Path) -> None:
+    # Given Dune with the reader's tags, one of them a stray number YAML reads as
+    # an int, as five notes on the Shelf hold
+    path = _tag("Dune", ["review", "Reread", 1])
+
+    # When the model removes two of them, spelled differently from the note
+    answer = payload(
+        call(
+            "update_book",
+            {"libris_id": _libris_id("Dune"), "remove_tags": ["reread", "1"]},
+        )
+    )
+
+    # Then exactly those go, matched as Obsidian matches tags, and the rest stay
+    assert answer["book"]["tags"] == ["review"]
+    assert "type/book" in _tags_on_disk(path)
+
+
+def test_removing_a_tag_the_book_does_not_have_changes_nothing(shelved: Path) -> None:
+    # Given Dune, tagged for review
+    path = _tag("Dune", ["review"])
+    before = path.read_bytes()
+
+    # When the model removes a tag it does not carry
+    answer = payload(
+        call("update_book", {"libris_id": _libris_id("Dune"), "remove_tags": ["x"]})
+    )
+
+    # Then the note is not rewritten
+    assert answer["book"]["tags"] == ["review"]
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("arguments", "said"),
+    [
+        ({"add_tags": ["type/book"]}, "type tags"),
+        ({"add_tags": ["to read"]}, "add_tags"),
+        ({"add_tags": ["1984"]}, "add_tags"),
+        ({"add_tags": ["reread"], "remove_tags": ["Reread"]}, "both added and removed"),
+        ({"remove_tags": ["type/book"]}, "type tags"),
+    ],
+    ids=["a type tag", "a space", "digits alone", "both ways", "removing a type tag"],
+)
+def test_a_tag_change_the_library_would_not_write_is_refused(
+    shelved: Path, arguments: dict, said: str
+) -> None:
+    # Given Dune, tagged for review
+    path = _tag("Dune", ["review"])
+    before = path.read_bytes()
+
+    # When the model asks for a tag change the Library refuses
+    result = call("update_book", {"libris_id": _libris_id("Dune"), **arguments})
+
+    # Then it is told why, and the note is untouched
+    assert result.is_error
+    assert said in text(result)
+    assert path.read_bytes() == before
+
+
+def test_a_remote_tag_change_applies_to_the_note_as_sync_finds_it(
+    shelved: Path,
+) -> None:
+    # Given Dune tagged for review, and a replica that has seen that
+    path = _tag("Dune", ["review", "Sci-Fi"])
+    server, intents = queuing(ReplicaStore.from_shelf(shelved))
+    dune = _libris_id("Dune")
+
+    # When the model adds one tag and removes another, remotely
+    answer = payload(
+        call(
+            "update_book",
+            {"libris_id": dune, "add_tags": ["reread"], "remove_tags": ["Sci-Fi"]},
+            server=server,
+        )
+    )
+
+    # Then the change is queued as a change, not as the tags it would leave
+    assert answer["outcome"] == "queued"
+    assert intents.items[answer["intent_id"]]["fields"] == {
+        "add_tags": ["reread"],
+        "remove_tags": ["Sci-Fi"],
+    }
+
+    # And a tag the reader adds in Obsidian before sync runs survives it,
+    # because the change is applied to the note, not to the replica's copy
+    _tag("Dune", ["review", "Sci-Fi", "favourite"])
+    apply_pending(shelved, intents)
+    shelf.forget_indexes()
+    assert sorted(t for t in _tags_on_disk(path) if "/" not in t) == [
+        "favourite",
+        "reread",
+        "review",
+    ]
+
+
+def test_a_local_add_writes_the_tags_it_was_given(
+    shelved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a volume Google Books knows, and a Shelf to write to
+    monkeypatch.setattr(
+        "libris.mcp_server.GoogleBooksClient", lambda: _OneVolume(_MISTBORN_VOLUME)
+    )
+
+    # When the model adds it with a tag
+    answer = payload(
+        call("add_book", {"google_books_id": "mist-1", "add_tags": ["#reread"]})
+    )
+
+    # Then the new note carries it, the `#` a person writes in prose dropped,
+    # beside OSK's type tags
+    assert answer["outcome"] == "created"
+    assert answer["book"]["tags"] == ["reread"]
+    assert "type/book" in _tags_on_disk(Path(answer["book"]["path"]))
+
+
+def test_a_remote_add_absorbed_into_a_held_book_adds_to_its_tags(
+    shelved: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch
+) -> None:
+    # Given Dune on the Shelf, tagged for review, and a replica that has not
+    # seen it yet - so a remote add of Dune is queued rather than answered
+    path = _tag("Dune", ["review"])
+    item = {
+        "id": "v-dune",
+        "volumeInfo": {"title": "Dune", "authors": ["Frank Herbert"]},
+    }
+    monkeypatch.setattr("libris.mcp_server.GoogleBooksClient", lambda: _OneVolume(item))
+    server, intents = queuing(ReplicaStore.from_shelf(tmp_path_factory.mktemp("empty")))
+
+    # When the model adds it with a tag, and sync absorbs the add into Dune
+    answer = payload(
+        call(
+            "add_book",
+            {"google_books_id": "v-dune", "add_tags": ["reread"]},
+            server=server,
+        )
+    )
+    assert answer["outcome"] == "queued"
+    shelf.forget_indexes()
+    report = apply_pending(shelved, intents)
+
+    # Then the tag joins the reader's rather than replacing them
+    assert [s.title for s in report.absorbed] == ["Dune"]
+    assert {"review", "reread"} <= set(_tags_on_disk(path))
+
+
+def test_an_add_with_a_tag_the_library_would_not_write_is_refused(
+    shelved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a remote server that can queue
+    monkeypatch.setattr(
+        "libris.mcp_server.GoogleBooksClient", lambda: _OneVolume(_MISTBORN_VOLUME)
+    )
+    server, intents = queuing(ReplicaStore.from_shelf(shelved))
+
+    # When the model adds a book with one of OSK's type tags
+    result = call(
+        "add_book",
+        {"google_books_id": "mist-1", "add_tags": ["type/book"]},
+        server=server,
+    )
+
+    # Then it is told why, and nothing is queued
+    assert result.is_error
+    assert "type tags" in text(result)
+    assert intents.items == {}
 
 
 def test_an_add_with_a_date_that_is_not_a_day_is_refused_readably(

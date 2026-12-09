@@ -46,12 +46,17 @@ from .note_format import (
     DISTINCT_FROM_FIELD,
     MODELLED_FIELDS,
     READER_FIELDS,
+    TAG_ADDITIONS,
+    TAG_CHANGES,
+    TAG_REMOVALS,
+    apply_tag_changes,
     description_callout_lines,
     is_isbn10,
     load_book_frontmatter,
     name_key,
     normalize_field_value,
     read_isbn,
+    read_tag_change,
     title_heading,
     validate_field_value,
 )
@@ -709,7 +714,7 @@ def add_book(
     # and a queued add that sync absorbed into a held note got the day sync
     # ran instead, so one request dated two ways (#214).
     added = added or date.today()
-    overrides, derived = _stamp_status_date(overrides or {}, added)
+    overrides, derived = _stamp_status_date(_fold_tag_additions(overrides), added)
 
     # A check that could not run does not stop the write: ADR 0026 stops on a
     # Near Match there is to show, and there is none. The result says the check
@@ -737,6 +742,31 @@ def add_book(
         near_match_check=check,
         derived=derived,
     )
+
+
+def _fold_tag_additions(overrides: dict | None) -> dict:
+    """An add's fields with its tag additions written as the new note's tags.
+
+    A new note holds no tags to add to, so an addition is simply its tags. Kept
+    an addition until here so that an add absorbed into a held note adds to its
+    tags rather than replacing them (#269).
+
+    Raises:
+        InvalidFieldValue: If a tag is not one the Library will write.
+        ValueError: If the fields both set the tags and add to them, or remove
+            any.
+    """
+    overrides = dict(overrides or {})
+    if TAG_REMOVALS in overrides:
+        raise ValueError(
+            "remove_tags changes a book already held. A new book has no tags to remove."
+        )
+    if TAG_ADDITIONS not in overrides:
+        return overrides
+    _check_tag_changes_agree(overrides)
+    additions = _checked_tag_change(TAG_ADDITIONS, overrides.pop(TAG_ADDITIONS))
+    overrides["tags"] = additions
+    return overrides
 
 
 def _stamp_status_date(overrides: dict, day: date) -> tuple[dict, dict[str, object]]:
@@ -875,6 +905,18 @@ def _checked_overrides(overrides: dict[str, object]) -> dict[str, object]:
     """
     checked: dict[str, object] = {}
     for key, value in overrides.items():
+        if key == TAG_REMOVALS:
+            raise ValueError(
+                "remove_tags changes a book already held. A new book has no "
+                "tags to remove."
+            )
+        if key == TAG_ADDITIONS:
+            # Recorded as an addition, not as `tags`: absorbed into a held note,
+            # it adds to the tags there rather than replacing them (#269).
+            if isinstance(value, list) and not value:
+                continue
+            checked[key] = _checked_tag_change(key, value)
+            continue
         if key not in READER_FIELDS:
             raise ValueError(
                 f"{key} is not a field this Surface may set. "
@@ -885,6 +927,7 @@ def _checked_overrides(overrides: dict[str, object]) -> dict[str, object]:
             continue
         validate_field_value(key, value)
         checked[key] = value
+    _check_tag_changes_agree(checked)
     return checked
 
 
@@ -1004,7 +1047,9 @@ def update_book(
         libris_id: The identity to update. A superseded identity resolves to the
             note that absorbed it (ADR 0014), so an id picked up before a merge
             still applies.
-        fields: Field names and the values to set them to.
+        fields: Field names and the values to set them to. `add_tags` and
+            `remove_tags` change the tags by name instead, against the tags
+            the note holds when it is written (#269).
         today: The day a status stamps its date with. Today unless given: a
             queued change is dated the day it was asked, not the day sync
             applied it (#214).
@@ -1185,6 +1230,11 @@ def _set_reader_fields(
     derived: dict[str, object] = {}
     stamp = _STATUS_STAMPS.get(str(fields.get("status", "")))
 
+    # A tag change is not a field: it is applied to the tags the note holds as
+    # the write reads them, so it can only touch the tags it names (#269).
+    add: list[str] = written.pop(TAG_ADDITIONS, [])  # type: ignore[assignment]
+    remove: list[str] = written.pop(TAG_REMOVALS, [])  # type: ignore[assignment]
+
     def _decide(current: dict[str, object]) -> dict[str, object]:
         if holding is not None:
             held = BookNote(path=path, frontmatter=current)
@@ -1192,6 +1242,10 @@ def _set_reader_fields(
                 # The index answered for this path, and something else is there
                 # now - a note renamed away and another saved in its place.
                 raise NoteMoved(f"No Book Note holds the id {holding!r}.")
+        if add or remove:
+            tags = apply_tag_changes(current.get("tags"), add, remove)
+            if tags != current.get("tags"):
+                written["tags"] = tags
         if stamp and stamp not in fields and not current.get(stamp):
             # Only ever fills an empty field, so re-marking a dated book Read
             # leaves the original date alone. A re-read is not something the
@@ -1235,6 +1289,9 @@ def _checked_update_fields(fields: dict[str, object]) -> dict[str, object]:
     """
     written: dict[str, object] = {}
     for name, value in fields.items():
+        if name in TAG_CHANGES:
+            written[name] = _checked_tag_change(name, value)
+            continue
         if name not in READER_FIELDS:
             raise ValueError(
                 f"{name} is not a field this Surface may set. "
@@ -1274,7 +1331,54 @@ def _checked_update_fields(fields: dict[str, object]) -> dict[str, object]:
             )
         validate_field_value(name, repaired)
         written[name] = repaired
+    _check_tag_changes_agree(written)
     return written
+
+
+def _checked_tag_change(name: str, value: object) -> list[str]:
+    """The tags a tag change names, judged now, or why it may not run (#269).
+
+    Args:
+        name: `add_tags` or `remove_tags`.
+        value: The tags as given.
+
+    Returns:
+        The tags, trimmed, each once.
+
+    Raises:
+        InvalidFieldValue: If a tag is not one the Library will write.
+        ValueError: If it names no tag, which asks for nothing.
+    """
+    if isinstance(value, list) and not value:
+        raise ValueError(
+            f"{name} was given no tags. Omit it to leave the tags unchanged."
+        )
+    # No separate template-syntax check (#231): a tag holds no `<`.
+    return read_tag_change(name, value)
+
+
+def _check_tag_changes_agree(fields: dict[str, object]) -> None:
+    """Refuse a change that both sets the tags and edits them, or adds and removes one tag.
+
+    Either asks for two things at once, and only the person who asked knows
+    which they meant.
+    """
+    if "tags" in fields and TAG_CHANGES & fields.keys():
+        raise ValueError(
+            "tags sets the tags whole, and add_tags and remove_tags change them "
+            "tag by tag. Give one or the other."
+        )
+    additions = fields.get(TAG_ADDITIONS)
+    removals = fields.get(TAG_REMOVALS)
+    if not isinstance(additions, list) or not isinstance(removals, list):
+        return
+    added = {str(tag).casefold() for tag in additions}
+    both = [str(tag) for tag in removals if str(tag).casefold() in added]
+    if both:
+        raise ValueError(
+            f"{', '.join(both)} is both added and removed. Name it in one of "
+            "add_tags and remove_tags."
+        )
 
 
 @dataclass
