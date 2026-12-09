@@ -1374,15 +1374,23 @@ def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
 
     store.between_read_and_write = hold_refresh
 
-    async def replay() -> None:
-        token = await provider.load_refresh_token(registered, issued["refresh_token"])
+    async def replay(token: object) -> None:
         with pytest.raises(TokenError):
             await provider.exchange_refresh_token(registered, token, [])
 
     async def together() -> None:
+        # Both loaded before either exchanges. Loaded inside the race, a load
+        # could follow the other request's exchange, find the sign-in already
+        # ended and return None, and the test would then hinge on scheduling
+        # (#278 review).
+        loaded = [
+            await provider.load_refresh_token(registered, issued["refresh_token"])
+            for _ in range(2)
+        ]
+        assert None not in loaded
         async with anyio.create_task_group() as group:
-            group.start_soon(replay)
-            group.start_soon(replay)
+            for token in loaded:
+                group.start_soon(replay, token)
 
     # When they arrive together
     with caplog.at_level("INFO", logger="libris.oauth"):
