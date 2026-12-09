@@ -29,8 +29,11 @@ from .note_format import (
     CONSUMED_VIA_VALUES,
     PRIORITY_VALUES,
     STATUS_VALUES,
+    TAG_ADDITIONS,
+    TAG_REMOVALS,
     InvalidFieldValue,
     read_consumed_via,
+    read_tags,
 )
 from .store import LibraryStore, ShelfStore
 
@@ -50,6 +53,18 @@ ConsumedVia = Literal[CONSUMED_VIA_VALUES]
 # Bounded in the schema as the vocabulary bounds it on write, so a model reads
 # the range from the tool rather than learning it from a refusal (#265).
 Rating = Annotated[int, Field(ge=1, le=5, description="Out of 5.")]
+# Free-form, as the reader's tags are: the Library defines no vocabulary for
+# them. The pattern is Obsidian's rule for a tag, stated where a model reads it.
+Tag = Annotated[
+    str,
+    Field(
+        # Any character that is not a digit satisfies "not digits alone":
+        # `2026-12` is a tag to Obsidian. Kept in step with read_tag_change by
+        # a test that runs both over the same tags (#270 review).
+        pattern=r"^#?[\w/-]*(?:[^\W\d]|[/-])[\w/-]*$",
+        description="An Obsidian tag: letters, digits, _ - /, no spaces.",
+    ),
+]
 
 INSTRUCTIONS = """\
 Libris tracks which books someone has read, is reading, or means to read.
@@ -153,10 +168,19 @@ class Book(BaseModel):
     priority: str | None = None
     rating: str | None = None
     franchise: str | None = None
-    consumed_via: list[str] = []
+    # None where the note was not read - a queued write's answer - rather than
+    # an empty list, which would say the book has none (#270 review).
+    consumed_via: list[str] | None = None
     date_started: str | None = None
     date_finished: str | None = None
     referred_by: str | None = None
+    tags: list[str] | None = Field(
+        default=None,
+        description=(
+            "The reader's own tags; OSK's type tags are left out. Null when the "
+            "note was not read, as for a queued change."
+        ),
+    )
     path: str | None = Field(
         default=None,
         description="Where the note lives. To show a person, not to pass back.",
@@ -185,6 +209,7 @@ class Book(BaseModel):
             date_started=_text(frontmatter.get("date_started")),
             date_finished=_text(frontmatter.get("date_finished")),
             referred_by=_names(frontmatter.get("referred_by")),
+            tags=read_tags(frontmatter.get("tags")),
             path=str(note.path),
         )
 
@@ -397,6 +422,10 @@ def create_server(
         date_started: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         date_finished: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         referred_by: ReferredBy = None,
+        add_tags: Annotated[
+            list[Tag] | None,
+            Field(description="Tags to give it. Held tags are kept, if it is held."),
+        ] = None,
         confirm: Annotated[
             bool,
             Field(
@@ -465,6 +494,10 @@ def create_server(
             overrides["date_finished"] = date_finished
         if referred_by is not None:
             overrides["referred_by"] = referred_by
+        if add_tags:
+            # An addition, not a value: a queued add sync finds already held
+            # adds these to the note's tags rather than replacing them (#269).
+            overrides[TAG_ADDITIONS] = list(add_tags)
 
         if queue is not None:
             return _queue_add(store_provider(), queue(), candidate, overrides, confirm)
@@ -509,10 +542,19 @@ def create_server(
         date_started: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         date_finished: Annotated[str | None, Field(description="YYYY-MM-DD.")] = None,
         referred_by: ReferredBy = None,
+        add_tags: Annotated[
+            list[Tag] | None, Field(description="Tags to add. Held ones are kept.")
+        ] = None,
+        remove_tags: Annotated[
+            list[str] | None,
+            Field(description="Tags to take off. Tags not named are kept."),
+        ] = None,
     ) -> WriteAnswer:
-        """Change a book's reading state, or who recommended it.
+        """Change a book's reading state, its tags, or who recommended it.
 
         Only the fields given are changed; anything omitted is left alone.
+        Tags are added and removed by name, never replaced: `tags` on a
+        search result shows what the book holds.
         Marking a book Read dates it today unless you say otherwise, and says so
         in `derived` - relay that, because a person who finished it last week
         can only correct it now.
@@ -532,6 +574,8 @@ def create_server(
             ("date_started", date_started),
             ("date_finished", date_finished),
             ("referred_by", referred_by),
+            (TAG_ADDITIONS, list(add_tags) if add_tags else None),
+            (TAG_REMOVALS, list(remove_tags) if remove_tags else None),
         ):
             if value is not None:
                 fields[name] = value

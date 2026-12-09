@@ -441,8 +441,8 @@ same command, name both: `'libris[mcp,sync]'`.
 | --- | --- |
 | `search_library` | Finds books you already have. Takes words that identify a book, an optional status, and a limit. Omit the query to list by status alone. |
 | `find_book` | Looks a book up in Google Books, to add it. This searches the outside world, not your Library. |
-| `add_book` | Adds a book by the Google Books id `find_book` returned, with its status, priority, rating, how it was read (`consumed_via`), dates and who recommended it (`referred_by`). Through the hosted server an add is queued until sync, so a rating or referral goes here rather than in a later `update_book`. |
-| `update_book` | Sets a book's status, priority, rating, how it was read (`consumed_via`), dates or who recommended it (`referred_by`). Tags are not offered: a write would replace the tags you set in Obsidian. |
+| `add_book` | Adds a book by the Google Books id `find_book` returned, with its status, priority, rating, how it was read (`consumed_via`), dates, who recommended it (`referred_by`) and tags. Through the hosted server an add is queued until sync, so a rating or referral goes here rather than in a later `update_book`. |
+| `update_book` | Sets a book's status, priority, rating, how it was read (`consumed_via`), dates or who recommended it (`referred_by`), and adds or removes tags by name (`add_tags`, `remove_tags`). Tags are never set whole, so a tag you added in Obsidian stays unless a call names it. |
 
 There is deliberately no tool that reads a note's body, and none that writes one.
 
@@ -530,7 +530,7 @@ and only they can say which stands (ADR 0018).
 | `priority` | One of **10 - Top**, **20 - Very High**, **30 - High**, **40 - Medium**, **50 - Low**, **60 - Very Low**, **99 - TBD**. A new book is **99 - TBD**: untriaged, a value rather than an absence. |
 | `rating` | |
 | `consumed_via` | How the book was read: a **list**, each one of **Physical**, **Ebook**, **Audiobook** (ADR 0017, ADR 0038). |
-| `tags` | Conceptually a **list**, but written as a bare string when it holds one value — 2,239 notes on this Shelf do and 824 use a list, and both read the same. Every note carries `Book`. |
+| `tags` | A **list**. A bare string reads as its comma-separated tags. Every note also carries OSK's type tags, which Libris writes itself and never reports. The MCP tools add and remove tags by name rather than setting them whole. |
 | `referred_by` | Who suggested it. |
 
 ### Dates
