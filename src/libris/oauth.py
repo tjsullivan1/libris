@@ -24,12 +24,15 @@ import hashlib
 import html
 import json
 import logging
+import re
 import secrets
 import threading
 import time
 from base64 import b64decode, b64encode, urlsafe_b64encode
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import urlencode, urlsplit
@@ -109,6 +112,15 @@ _PAGE_HEADERS = {
 DECISION_ATTRIBUTE = "libris.oauth.outcome"
 _TOKEN_LOG = logging.getLogger("libris.oauth")
 
+# The decisions recorded during the current `/token` request, when something is
+# watching for them. A list rather than a flag, so it is shared by reference:
+# the provider runs in a copy of the context the watcher set up.
+_DECISIONS: ContextVar[list[str] | None] = ContextVar("libris_decisions", default=None)
+
+# An OAuth error code, as RFC 6749 spells them. Anything else in a refusal's
+# body is not recorded.
+_OAUTH_ERROR = re.compile(r"[a-z_]{1,64}")
+
 
 def _token_decision(outcome: str, **details: str | int | None) -> None:
     """Record a `/token` decision on the request's span and in the log.
@@ -123,15 +135,55 @@ def _token_decision(outcome: str, **details: str | int | None) -> None:
             values are left out.
     """
     present = {name: value for name, value in details.items() if value is not None}
+    watching = _DECISIONS.get()
+    if watching is not None:
+        watching.append(outcome)
     span = trace.get_current_span()
     span.set_attribute(DECISION_ATTRIBUTE, outcome)
     for name, value in present.items():
         span.set_attribute(f"libris.oauth.{name}", value)
+    # Each value JSON-encoded, so it stays on this line. A client chooses its
+    # own name at registration, and registration is open: a raw newline in
+    # one would let it write a decision line of its own (#278 review).
     _TOKEN_LOG.info(
         "token %s %s",
-        outcome,
-        " ".join(f"{name}={value}" for name, value in present.items()),
+        json.dumps(outcome),
+        " ".join(f"{name}={json.dumps(value)}" for name, value in present.items()),
     )
+
+
+@contextmanager
+def watching_token_decisions() -> Iterator[list[str]]:
+    """Collect the decisions Libris records while a `/token` request runs.
+
+    The SDK refuses some requests without asking Libris anything: a client
+    that fails authentication, or a code exchanged with the wrong PKCE
+    verifier. An empty list afterwards means the refusal was the SDK's.
+    """
+    watching: list[str] = []
+    reset = _DECISIONS.set(watching)
+    try:
+        yield watching
+    finally:
+        _DECISIONS.reset(reset)
+
+
+def record_sdk_refusal(status: int, body: bytes) -> None:
+    """Record a `/token` refusal that the SDK made without consulting Libris.
+
+    Args:
+        status: The response's HTTP status.
+        body: The start of the response body, where the SDK names the OAuth
+            error. Only that error code is recorded, and only if it looks like
+            one.
+    """
+    try:
+        error = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        error = None
+    if not (isinstance(error, str) and _OAUTH_ERROR.fullmatch(error)):
+        error = "unreadable"
+    _token_decision("refused_by_sdk", status=status, error=error)
 
 
 def _grant_label(grant: str) -> str:
@@ -839,11 +891,16 @@ class LibrisAuthProvider:
             if before is None:
                 _token_decision("refresh_race", **details)
             else:
+                # The clock read again, not `now`: another request may have
+                # spent the token while this one waited on the store, and its
+                # spent_at would then be later than `now` (#278 review).
                 spent_at = before.get("spent_at")
                 _token_decision(
                     "refresh_replayed",
                     **details,
-                    replayed_after_s=None if spent_at is None else now - spent_at,
+                    replayed_after_s=(
+                        None if spent_at is None else self._now() - spent_at
+                    ),
                 )
             raise TokenError("invalid_grant", "This refresh token was reused")
         if not self._is_allowed(before["subject"]):

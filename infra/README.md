@@ -294,6 +294,7 @@ call is `signed_in` (a code exchanged) or `refreshed`. Refusals:
 | `refresh_unknown` | No such refresh token, or it expired. |
 | `refresh_wrong_client`, `account_not_allowed`, `grant_revoked_during_refresh` | As named. |
 | `code_unknown`, `code_refused`, `code_reused` | The authorization code couldn't be exchanged. |
+| `refused_by_sdk` | The MCP SDK refused before or after asking Libris: failed client authentication, or a code exchanged with the wrong PKCE verifier. `error` is the OAuth error code it sent. |
 
 Every request span also carries `libris.replica.uptime_s`, the seconds since the process started.
 A request served within a few seconds of the start waited on a cold start (ADR 0037).

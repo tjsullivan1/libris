@@ -45,6 +45,8 @@ from .oauth import (
     IdentityProvider,
     LibrisAuthProvider,
     MemoryAuthStore,
+    record_sdk_refusal,
+    watching_token_decisions,
 )
 from .service import IntentRecorder
 from .store import LibraryStore
@@ -114,6 +116,50 @@ class RegistrationLimit:
         finally:
             if not succeeded:
                 self._recent.remove(now)
+
+
+class TokenRefusals:
+    """Record a `/token` refusal the SDK made without consulting Libris.
+
+    Libris records each decision it makes about a token (#274). The SDK makes
+    some on its own: it authenticates the client before Libris is asked
+    anything, and checks the PKCE verifier after Libris has loaded the code.
+    Without this, those refusals would be the only ones still recorded as a
+    bare status code (#278 review).
+    """
+
+    # Enough to hold an OAuth error response. The SDK's are a few hundred bytes.
+    _BODY_LIMIT = 4096
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not (scope["type"] == "http" and scope.get("path") == "/token"):
+            await self._app(scope, receive, send)
+            return
+        status = 0
+        body = bytearray()
+
+        with watching_token_decisions() as decisions:
+
+            async def watching_send(message: dict) -> None:
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = message["status"]
+                elif message["type"] == "http.response.body" and status >= 400:
+                    body.extend(
+                        message.get("body", b"")[: self._BODY_LIMIT - len(body)]
+                    )
+                    # Before the last of the body goes out, not after the app
+                    # returns: the tracing middleware ends the request's span
+                    # as that last message passes, and anything set later is
+                    # lost from it.
+                    if not message.get("more_body", False) and not decisions:
+                        record_sdk_refusal(status, bytes(body))
+                await send(message)
+
+            await self._app(scope, receive, watching_send)
 
 
 class HostedConfigError(Exception):
@@ -287,6 +333,9 @@ def create_app(
         ),
     )
     app.add_middleware(RegistrationLimit, per_hour=registrations_per_hour, clock=clock)
+    # Inside the tracing middleware, which `instrument` adds later and so
+    # outermost, so a refusal recorded here lands on the request's span.
+    app.add_middleware(TokenRefusals)
     return app
 
 

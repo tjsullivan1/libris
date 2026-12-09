@@ -590,7 +590,9 @@ def test_a_code_works_once(client: TestClient) -> None:
     assert again.json()["error"] == "invalid_grant"
 
 
-def test_a_code_needs_the_verifier_it_was_started_with(client: TestClient) -> None:
+def test_a_code_needs_the_verifier_it_was_started_with(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
     # Given a code from a sign-in started with one PKCE challenge
     client_id = register(client)
     _, challenge = pkce()
@@ -598,10 +600,16 @@ def test_a_code_needs_the_verifier_it_was_started_with(client: TestClient) -> No
 
     # When it is exchanged with some other verifier
     other_verifier, _ = pkce()
-    response = exchange(client, client_id, code, other_verifier)
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        response = exchange(client, client_id, code, other_verifier)
 
     # Then it is refused
     assert response.status_code == 400
+    # And the refusal is on record, though the SDK made it without asking
+    # Libris anything (#278 review)
+    assert decision_lines(caplog) == [
+        'token "refused_by_sdk" status=400 error="invalid_grant"'
+    ]
 
 
 def test_a_refresh_token_rotates(client: TestClient) -> None:
@@ -962,7 +970,7 @@ def test_a_confidential_client_signs_in_and_refreshes_across_restarts(
 
 
 def test_a_confidential_client_without_its_secret_gets_nothing(
-    client: TestClient,
+    client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
     # Given a confidential client holding a code
     client_id, secret = register_confidential(client)
@@ -970,13 +978,64 @@ def test_a_confidential_client_without_its_secret_gets_nothing(
     code = query(sign_in(client, client_id, challenge).headers["location"])["code"]
 
     # When the code is exchanged with the wrong secret, then with none
-    wrong = exchange(client, client_id, code, verifier, "not-the-secret")
-    missing = exchange(client, client_id, code, verifier)
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        wrong = exchange(client, client_id, code, verifier, "not-the-secret")
+        missing = exchange(client, client_id, code, verifier)
 
     # Then both are refused, and the code still works with the right one
     assert wrong.status_code == 401
     assert missing.status_code == 401
+    # And both refusals are on record, though the SDK made them before Libris
+    # was asked anything (#278 review)
+    assert (
+        decision_lines(caplog)
+        == ['token "refused_by_sdk" status=401 error="invalid_client"'] * 2
+    )
     assert exchange(client, client_id, code, verifier, secret).status_code == 200
+
+
+def test_a_client_name_cannot_write_a_decision_line_of_its_own(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Given a client registered under a name that carries a forged log line
+    forged = 'Claude\ntoken "refresh_replayed" client_name="Google"'
+    response = client.post(
+        "/register",
+        json={
+            "redirect_uris": [CLAUDE_CALLBACK],
+            "client_name": forged,
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    # When it presents a refresh token Libris never issued
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        refresh(client, response.json()["client_id"], "never-issued")
+
+    # Then one decision is logged, on one line, with the name escaped inside it
+    (line,) = decision_lines(caplog)
+    assert "\n" not in line
+    assert line.startswith('token "refresh_unknown"')
+    assert json.dumps(forged) in line
+
+
+def decision_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The `/token` decisions logged, one entry per log record.
+
+    The client's id is left out of each, since it differs on every run.
+    """
+    return [
+        " ".join(
+            part
+            for part in record.getMessage().split(" ")
+            if not part.startswith("client_id=")
+        )
+        for record in caplog.records
+        if record.name == "libris.oauth"
+    ]
 
 
 # Revocation ------------------------------------------------------------------
@@ -1195,8 +1254,8 @@ def test_two_requests_spending_one_refresh_token_at_once_end_the_sign_in(
 
     # Then the loser is logged as a race, not as a replay: no request presented
     # the token after it was spent, and #274 needs the two told apart
-    assert "token refresh_race" in caplog.text
-    assert "token refresh_replayed" not in caplog.text
+    assert 'token "refresh_race"' in caplog.text
+    assert 'token "refresh_replayed"' not in caplog.text
 
     # Then at least one is refused as a replay, and nothing from the sign-in
     # still works: two parties held one token. Which order the rest happens
@@ -1215,6 +1274,51 @@ def test_two_requests_spending_one_refresh_token_at_once_end_the_sign_in(
         )
     assert not [key for kind, key in store.records if kind == "grant"]
     assert anyio.run(provider.load_access_token, issued["access_token"]) is None
+
+
+def test_a_replay_that_waited_on_the_store_reports_no_negative_delay(
+    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Given a refresh that has read the clock, and another request that spends
+    # the same token, later by that clock, before this one reaches the store
+    registered, issued = signed_in(store, google)
+    clock = [time.time()]
+    provider = LibrisAuthProvider(
+        public_url=PUBLIC_URL,
+        signing_key=SIGNING_KEY,
+        allowed_sub=OWNER_SUB,
+        store=store,
+        identity=google,
+        clock=lambda: clock[0],
+    )
+    plain_transition = store.transition
+
+    def spent_meanwhile(
+        kind: str, key: str, change: object, expires_at: int
+    ) -> dict | None:
+        if kind == "refresh":
+            clock[0] += 50
+            record = store.get(kind, key)
+            store.put(
+                kind, key, {**record, "spent": True, "spent_at": int(clock[0])}, 0
+            )
+        return plain_transition(kind, key, change, expires_at)
+
+    store.transition = spent_meanwhile
+
+    async def replay() -> None:
+        token = await provider.load_refresh_token(registered, issued["refresh_token"])
+        with pytest.raises(TokenError):
+            await provider.exchange_refresh_token(registered, token, [])
+
+    # When this one goes on to find the token spent
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        anyio.run(replay)
+
+    # Then the replay is timed from when it was seen, not from before the
+    # store was read, so the delay cannot come out negative
+    assert 'token "refresh_replayed"' in caplog.text
+    assert "replayed_after_s=0" in caplog.text
 
 
 def test_a_refresh_cannot_bring_back_a_grant_revoked_while_it_ran(
@@ -2008,6 +2112,26 @@ def test_an_unknown_refresh_token_is_traced_as_unknown(
 
     # Then the refusal says so
     assert [d["outcome"] for d in token_decisions(spans)] == ["refresh_unknown"]
+
+
+def test_a_refusal_the_sdk_made_is_traced_on_its_request(
+    traced_client: tuple[TestClient, list[str]], spans
+) -> None:
+    # Given a confidential client holding a code
+    client, _ = traced_client
+    client_id, _ = register_confidential(client)
+    verifier, challenge = pkce()
+    code = query(sign_in(client, client_id, challenge).headers["location"])["code"]
+
+    # When it exchanges the code with the wrong secret, which the SDK refuses
+    # before Libris is asked anything
+    assert exchange(client, client_id, code, verifier, "wrong").status_code == 401
+
+    # Then the request's own span says so. The span ends as the response's
+    # last message passes, so a refusal recorded after that would be lost
+    assert token_decisions(spans) == [
+        {"outcome": "refused_by_sdk", "status": 401, "error": "invalid_client"}
+    ]
 
 
 def test_every_request_records_how_long_the_replica_had_been_up(
