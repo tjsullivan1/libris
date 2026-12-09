@@ -869,21 +869,31 @@ class LibrisAuthProvider:
                 {"expires_at": refresh_token.expires_at or 0}
             ),
         }
-        # Only the first spend is timestamped, so a replay can say how long
-        # after the rotation it came (#274). A record already spent is left as
-        # it was: one spent before spent_at existed has no rotation time to
-        # report, and stamping it now would make a later replay of it look
-        # like an immediate retry (#278 review).
-        before = await self._transition(
-            "refresh",
-            _hash(refresh_token.token),
-            lambda record: (
-                record
-                if record.get("spent")
-                else {**record, "spent": True, "spent_at": now}
-            ),
-            int(refresh_token.expires_at or 0),
-        )
+        # A token already spent is a replay, and is recognised without writing.
+        # Writing it again would let two replays arriving together race each
+        # other, and the loser would be recorded as a race with no delay to
+        # report, which is what a fresh token's lost race looks like (#278
+        # review). The write below is still what decides a fresh token.
+        held = await self._get("refresh", _hash(refresh_token.token))
+        if held is not None and held.get("spent"):
+            before: dict | None = held
+        else:
+            # Only the first spend is timestamped, so a replay can say how
+            # long after the rotation it came (#274). A record spent between
+            # the read above and this write is left as it was: one spent
+            # before spent_at existed has no rotation time to report, and
+            # stamping it now would make a later replay of it look like an
+            # immediate retry (#278 review).
+            before = await self._transition(
+                "refresh",
+                _hash(refresh_token.token),
+                lambda record: (
+                    record
+                    if record.get("spent")
+                    else {**record, "spent": True, "spent_at": now}
+                ),
+                int(refresh_token.expires_at or 0),
+            )
         if before is None or before.get("spent"):
             # Spent already, or spent by another request in the same instant.
             # Either way two parties presented one token, one of them is not

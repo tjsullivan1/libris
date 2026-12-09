@@ -1350,6 +1350,54 @@ def test_a_token_spent_before_spent_at_existed_reports_no_replay_delay(
     assert "spent_at" not in store.get("refresh", key)
 
 
+def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
+    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Given a refresh token already spent, and two requests that both loaded it
+    # and would both reach the store before either wrote
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    key = hashlib.sha256(issued["refresh_token"].encode()).hexdigest()
+    record = store.get("refresh", key)
+    spent_at = int(time.time()) - 30
+    store.put(
+        "refresh",
+        key,
+        {**record, "spent": True, "spent_at": spent_at},
+        record["expires_at"],
+    )
+    both_have_read = threading.Barrier(2, timeout=5)
+
+    def hold_refresh(kind: str, key: str) -> None:
+        if kind == "refresh":
+            both_have_read.wait()
+
+    store.between_read_and_write = hold_refresh
+
+    async def replay() -> None:
+        token = await provider.load_refresh_token(registered, issued["refresh_token"])
+        with pytest.raises(TokenError):
+            await provider.exchange_refresh_token(registered, token, [])
+
+    async def together() -> None:
+        async with anyio.create_task_group() as group:
+            group.start_soon(replay)
+            group.start_soon(replay)
+
+    # When they arrive together
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        anyio.run(together)
+    store.between_read_and_write = lambda kind, key: None
+
+    # Then each is recorded as the replay it is, with its delay, and neither as
+    # a race: there was no fresh token for them to race over
+    assert caplog.text.count('token "refresh_replayed"') == 2
+    assert caplog.text.count("replayed_after_s=") == 2
+    assert 'token "refresh_race"' not in caplog.text
+    # And the record was not rewritten
+    assert store.get("refresh", key)["spent_at"] == spent_at
+
+
 def test_a_refresh_cannot_bring_back_a_grant_revoked_while_it_ran(
     google: FakeGoogle, store: MemoryAuthStore
 ) -> None:
