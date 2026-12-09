@@ -75,26 +75,36 @@ the same rule applies either way, and it still holds when one of the two is a th
 
 ADR 0035 already has a limit for a thief: one who steals the live refresh token keeps access until
 the real client next refreshes. The client then presents a token that is no longer live, and the
-grant ends. This rule keeps that limit. It doesn't tighten it.
+grant ends. This rule keeps that limit, with one exception: a thief who refreshes within 120 s of
+the client every time.
 
-- **Steals `current` and redeems first.** The thief gets *U*, and *T* becomes `previous`. Within
-  120 s, the client's *T* is given *U* too. The two now share *U*. Whoever presents it second
-  replaces, unless both refresh within 120 s of each other every time. A thief can't arrange that
-  without seeing when the client refreshes. The first holder's
-  next refresh then presents a dead token, and the grant ends. After 120 s, the client's *T*
-  replaces *U* straight away, and the thief's next refresh ends the grant.
+- **Steals `current` and redeems first.** The thief gets *U*, and *T* becomes `previous`. If the
+  client's *T* comes after 120 s, it replaces *U* straight away, and the thief's next refresh ends
+  the grant. If it comes within 120 s, the client is given *U* too, and the two now share it.
+- **Stays in step.** Two holders of one chain keep sharing for as long as each of their refreshes
+  lands within 120 s of the other's: the second gets the same token as the first, every time. Once
+  either refreshes outside that window, the other's token is replaced or dead, and the grant ends at
+  the next collision. Copilot's second review of this ADR pointed this out. **This exposure is
+  accepted.** Staying in step means knowing when the real client will refresh, to within two
+  minutes, every time, without seeing its traffic. A client here refreshes when someone uses it
+  after the hour is up, not on a clock: the two token ages #274 recorded were 2.6 h and 4.3 h. A
+  thief who guesses wrong once is cut off at the next collision. Both clients seen so far, Claude
+  and Gemini, also register as confidential (`client_secret_post`), so a stolen refresh token is
+  useless without the client's secret as well. Public clients are not refused, though, so this
+  argument doesn't rely on that.
 - **Keeps `previous` and presents it again and again.** Each presentation after 120 s replaces the
   client's `current` and gives the thief an hour's access token. The client's next refresh presents
   the dead token, and the grant ends. Detection comes on the client's next refresh, not the
-  thief's, as Copilot's review of this ADR pointed out. That is the same limit as above.
+  thief's, as Copilot's first review of this ADR pointed out.
 - **Steals a spent token from long ago.** Only `previous` is honoured, and only until `current` is
   first presented. A token two or more rotations old ends the grant, as before.
 
-What changes is what is worth stealing. ADR 0035 had one live refresh token per grant. Now there
-can be two: `current`, and `previous` until `current` is first used. Either one gets a thief access
-until the real client next refreshes. The 120 s repeat gives a thief nothing that replacing doesn't
-already give them, except that the client's own retry inside those 120 s doesn't cut them off.
-Their next refresh, or the client's, still does.
+What changes is what is worth stealing, and how sure detection is. ADR 0035 had one live refresh
+token per grant. Now there can be two: `current`, and `previous` until `current` is first used. Either
+one gets a thief access until the real client next refreshes more than 120 s apart from them. A
+thief who refreshes within 120 s of the client every time is never detected. ADR 0035 caught them on
+the client's first refresh. That's the price of answering a duplicated refresh the same way twice,
+the case that signs people out today.
 
 ## What was not chosen
 
