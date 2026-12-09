@@ -761,6 +761,151 @@ def test_add_book_takes_every_reading_field_update_book_does(shelved: Path) -> N
     assert updates - {"libris_id"} <= adds
 
 
+@pytest.mark.parametrize("tool", ["add_book", "update_book"])
+def test_the_write_tools_take_every_reader_field_but_tags(
+    shelved: Path, tool: str
+) -> None:
+    # Given the Library's own list of what a reader may set
+    from libris.note_format import READER_FIELDS
+
+    # When a write tool's schema is read
+    taken = set({t.name: t for t in list_tools()}[tool].input_schema["properties"])
+
+    # Then it takes every one of them, so a field added to READER_FIELDS fails
+    # here until a tool takes it or is excused by name. referred_by was missing
+    # for no stated reason (#267). Tags are excused: a write replaces them
+    # whole, and a model setting one would drop the reader's `review` tag,
+    # which 260 notes carry and the tools never show.
+    assert READER_FIELDS - {"tags"} <= taken
+    assert "tags" not in taken
+
+
+def _libris_id(title: str) -> str:
+    """The Libris ID search_library reports for the one book with this title."""
+    found = payload(call("search_library", {"query": title}))
+    (book,) = [b for b in found["books"] if b["title"] == title]
+    return book["libris_id"]
+
+
+def test_an_update_records_who_recommended_the_book(shelved: Path) -> None:
+    # Given Dune, which nobody is recorded as recommending
+    dune = _libris_id("Dune")
+
+    # When the model records the referral
+    answer = payload(
+        call(
+            "update_book",
+            {"libris_id": dune, "referred_by": "The White Coat Investor"},
+        )
+    )
+
+    # Then the note holds it, and the answer and a later search both report it
+    assert answer["book"]["referred_by"] == "The White Coat Investor"
+    note = BookNote.read(Path(answer["book"]["path"]))
+    assert note.frontmatter["referred_by"] == "The White Coat Investor"
+    shelf.forget_indexes()
+    found = payload(call("search_library", {"query": "dune"}))
+    assert [b["referred_by"] for b in found["books"]] == ["The White Coat Investor"]
+
+
+def _link_the_referral(path: Path, line: str) -> None:
+    """Write the referral as a person would in Obsidian, replacing Libris's."""
+    content = path.read_text(encoding="utf-8")
+    (old,) = [ln for ln in content.split("\n") if ln.startswith("referred_by:")]
+    path.write_text(content.replace(old, line), encoding="utf-8", newline="")
+    shelf.forget_indexes()
+
+
+def _referral_on_disk(path: Path) -> object:
+    """The referral as the file holds it, before the loader unlinks it."""
+    import yaml
+
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---\n")[1])[
+        "referred_by"
+    ]
+
+
+def test_a_linked_referral_survives_and_a_new_one_arrives_plain(
+    shelved: Path,
+) -> None:
+    # Given Dune, whose referral the person linked to its note in Obsidian
+    dune = _libris_id("Dune")
+    path = Path(
+        payload(call("update_book", {"libris_id": dune, "referred_by": "Reddit"}))[
+            "book"
+        ]["path"]
+    )
+    _link_the_referral(path, "referred_by: '[[Reddit]]'")
+
+    # When an unrelated field changes
+    answer = payload(call("update_book", {"libris_id": dune, "priority": "30 - High"}))
+
+    # Then the link is kept on disk and the tool reports the plain name (ADR 0038)
+    assert _referral_on_disk(path) == "[[Reddit]]"
+    assert answer["book"]["referred_by"] == "Reddit"
+
+    # And setting the same name again keeps the link, since the name has not changed
+    call("update_book", {"libris_id": dune, "referred_by": "Reddit"})
+    assert _referral_on_disk(path) == "[[Reddit]]"
+
+    # But a new referral has no link to find, so it is written plain
+    call("update_book", {"libris_id": dune, "referred_by": "Ali Abdaal"})
+    assert _referral_on_disk(path) == "Ali Abdaal"
+
+
+def test_a_referral_held_as_a_list_reports_every_name(shelved: Path) -> None:
+    # Given a note naming two referrers, as one on the Shelf does
+    dune = _libris_id("Dune")
+    path = Path(
+        payload(call("update_book", {"libris_id": dune, "referred_by": "x"}))["book"][
+            "path"
+        ]
+    )
+    _link_the_referral(
+        path, "referred_by:\n  - Ali Abdaal\n  - '[[White Coat Investor]]'"
+    )
+
+    # When it is searched for
+    found = payload(call("search_library", {"query": "dune"}))
+
+    # Then both names reach the model, unlinked, rather than a Python list's repr
+    assert [b["referred_by"] for b in found["books"]] == [
+        "Ali Abdaal, White Coat Investor"
+    ]
+
+
+def test_a_remote_add_carries_its_referral_through_sync(
+    shelved: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a remote server that can queue
+    monkeypatch.setattr(
+        "libris.mcp_server.GoogleBooksClient", lambda: _OneVolume(_MISTBORN_VOLUME)
+    )
+    server, intents = queuing(ReplicaStore.from_shelf(shelved))
+
+    # When the model adds a book someone recommended
+    answer = payload(
+        call(
+            "add_book",
+            {"google_books_id": "mist-1", "referred_by": "The White Coat Investor"},
+            server=server,
+        )
+    )
+
+    # Then the referral travels in the Intent, since update_book cannot reach a
+    # queued add before sync
+    assert answer["outcome"] == "queued"
+    fields = intents.items[answer["intent_id"]]["fields"]
+    assert fields["referred_by"] == "The White Coat Investor"
+
+    # And when sync applies it, the note carries the referral
+    shelf.forget_indexes()
+    apply_pending(shelved, intents)
+    shelf.forget_indexes()
+    found = payload(call("search_library", {"query": "mistborn"}))
+    assert [b["referred_by"] for b in found["books"]] == ["The White Coat Investor"]
+
+
 def test_an_add_with_a_date_that_is_not_a_day_is_refused_readably(
     shelved: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
