@@ -1,4 +1,4 @@
-# A refresh retry is not a theft: the token before the newest stays good until the newest is used
+# A refresh retry is not a theft: a retry gets the answer it missed
 
 Amends ADR 0035. Settles #275, on the evidence gathered in #274.
 
@@ -27,65 +27,84 @@ of the four.
 
 ## The decision
 
-**A refresh token stays good while it is the grant's newest, or while it is the one before the
-newest and the newest has never been presented.** Presenting the one before is a retry, not a
-theft. It gets a new successor, and the successor it never received stops working. Any older token
-ends the grant, as before.
+**The token before the newest is a retry, not a theft, as long as the newest has never been
+presented.** A retry that comes soon after the rotation gets the same answer again. A late one
+gets a new successor, and the successor it never received stops working. Any older token ends the
+grant, as before.
 
 The grant, not each token, decides. It already has to be read on every refresh and extended with a
-conditional write (ADR 0035), so it now also records two token hashes:
+conditional write (ADR 0035). It now also records:
 
-- `current`: the hash of the newest refresh token.
+- `current`: the hash of the newest refresh token, and the token itself, sealed the way a client
+  secret is (ADR 0035): AES-GCM under a key derived from the signing key, with the grant id bound
+  in. A copy of the store still holds no live credential.
 - `previous`: the hash of the token `current` replaced.
+- `rotated_at`: when `current` was issued.
 
-A refresh with token *T* reads the grant and makes one conditional write to it:
+A refresh with token *T* reads the grant and decides:
 
 | *T* is | Then |
 |---|---|
-| `current` | Rotate: `previous = T`, `current` = the new token. Outcome `refreshed`. |
-| `previous` | Retry: `current` = a new token, and `previous` stays *T*. The successor that was never presented is now neither, so it is dead. Outcome `refresh_retried`. |
+| `current` | Rotate: `previous = T`, `current` = a new token, `rotated_at` = now. Outcome `refreshed`. |
+| `previous`, within 120 s of `rotated_at` | Repeat: answer with the sealed `current` again, and a new access token. The grant's tokens are left as they are. Outcome `refresh_retried`. |
+| `previous`, later | Replace: `current` = a new token, `rotated_at` = now, `previous` stays *T*. The successor that was never presented is now neither, so it is dead. Outcome `refresh_retried`. |
 | anything else | Reuse: the grant is deleted. Outcome `refresh_replayed`. |
 
-**A lost conditional write is no longer a theft.** The loser reads the grant again and decides
-again. Two copies of one refresh arriving together become a rotation and a retry, and both are
-answered. ADR 0035 counted a lost write as a replay because it could not tell two clients from one
-client sending twice. With `previous` kept, it doesn't need to tell: the rule is the same either
-way, and it still holds when one of the two is a thief (below).
+Presenting `current` moves it to `previous`, so "the newest has never been presented" needs no
+flag of its own. It is simply true while *T* is still `previous`.
 
-`refresh_race` goes away as an outcome. A request that loses the write repeatedly is answered
-`temporarily_unavailable`, a refusal a client may retry, and the grant is left alone.
+**Why the same answer, soon after.** Two copies of one refresh that arrive together are processed
+in no particular order, and the client receives only the answer to the copy it is still waiting
+for. If a retry replaced the successor, whichever copy went second would kill the token the first
+was given. Half the time that is the one the client kept. Giving the same answer to both makes the
+order irrelevant. 120 s covers the longest cold start measured (42 s, ADR 0037) plus the longest
+retry delay seen (33 s), with room to spare.
+
+**Why a new answer, later.** The 25 h case has nobody racing it, so order doesn't matter. And
+handing over the same successor with no time limit would let two holders share a chain forever:
+each would refresh with the other's `previous` and receive the same next token.
+
+**A lost conditional write is no longer a theft.** The loser reads the grant again and decides
+again, a bounded number of times, and is then answered `temporarily_unavailable`, a refusal a
+client may retry. The grant is left alone. ADR 0035 counted a lost write as a replay because it
+could not tell two clients from one client sending twice. With `previous` kept, it doesn't need to:
+the same rule applies either way, and it still holds when one of the two is a thief (below).
+`refresh_race` goes away as an outcome.
 
 ## What a thief gains
 
-The rule is safe if two holders of one chain still end up colliding. They do:
+ADR 0035 already has a limit for a thief: one who steals the live refresh token keeps access until
+the real client next refreshes. The client then presents a token that is no longer live, and the
+grant ends. This rule keeps that limit. It doesn't tighten it.
 
-- **A thief who redeems first.** The thief presents `current` *T* and gets *U*. *T* becomes
-  `previous`. When the real client presents *T*, that counts as a retry: the client gets *V*, and
-  the thief's *U* dies. The thief's next refresh presents *U*, which is neither `current` nor
-  `previous`, and the grant ends. ADR 0035 ended the grant one step earlier, on the client's *T*.
-  Here it ends on the thief's next refresh instead. In both cases the thief holds an access token
-  for at most an hour first.
-- **A thief who stays in step.** Holders alternate, and each retry kills the other's newest token.
-  Nobody can present a dead token without ending the grant, so two holders cannot share a chain for
-  long.
-- **A thief who holds a spent token from long ago.** Only `previous` is honoured, and only until
-  `current` is first presented. A token two or more rotations old ends the grant, as before.
+- **Steals `current` and redeems first.** The thief gets *U*, and *T* becomes `previous`. Within
+  120 s, the client's *T* is given *U* too. The two now share *U*. Whoever presents it second
+  replaces, unless both refresh within 120 s of each other every time. A thief can't arrange that
+  without seeing when the client refreshes. The first holder's
+  next refresh then presents a dead token, and the grant ends. After 120 s, the client's *T*
+  replaces *U* straight away, and the thief's next refresh ends the grant.
+- **Keeps `previous` and presents it again and again.** Each presentation after 120 s replaces the
+  client's `current` and gives the thief an hour's access token. The client's next refresh presents
+  the dead token, and the grant ends. Detection comes on the client's next refresh, not the
+  thief's, as Copilot's review of this ADR pointed out. That is the same limit as above.
+- **Steals a spent token from long ago.** Only `previous` is honoured, and only until `current` is
+  first presented. A token two or more rotations old ends the grant, as before.
 
-The cost is that what can be stolen grows from one live token to at most two per grant, `current`
-and `previous`, and the second lasts only until `current` is first used. Detection still comes at
-the next collision, as before.
+What changes is what is worth stealing. ADR 0035 had one live refresh token per grant. Now there
+can be two: `current`, and `previous` until `current` is first used. Either one gets a thief access
+until the real client next refreshes. The 120 s repeat gives a thief nothing that replacing doesn't
+already give them, except that the client's own retry inside those 120 s doesn't cut them off.
+Their next refresh, or the client's, still does.
 
 ## What was not chosen
 
-- **A reuse window** (Auth0's reuse interval, Okta's grace period). A fixed number of seconds after
-  rotation in which the old token still works. It covers 33 s and 0 s, but not the 25 h case, and
-  it needs a number that has to outlast a cold start plus whatever retry delay a client picks. The
-  rule above needs no number. It asks whether the client ever used what it was sent.
-- **Answering a retry with the same successor.** This is idempotent, and safe even if a client
-  receives both answers. But refresh tokens are stored only as hashes, so the successor would have
-  to be kept sealed, as client secrets are (ADR 0035). And unless it also had a window, two holders
-  could share one chain forever, each retry handing the other the same next token. A client that
-  keeps a stale answer when it got both is the remaining risk, and nothing in #274 shows one.
+- **A reuse window alone** (Auth0's reuse interval, Okta's grace period): the old token works for a
+  fixed time after rotation, and nothing more. It covers 0 s and 33 s but not the 25 h case. Here
+  the window only decides *how* a retry is answered, not *whether* it is.
+- **Always replacing on a retry.** It needs nothing sealed, but it depends on the order two
+  simultaneous copies happen to be processed in. That is the order 12-09 22:59 happened to get
+  right.
+- **Always repeating, with no window.** It lets two holders share a chain forever (above).
 - **Race only.** Treating only simultaneous requests as one client covers two of the four rows. The
   33 s and 25 h rows are sequential.
 - **Ingress settings.** Everything recorded for 12-09 22:59 fits the client's own retry, held by
@@ -99,9 +118,11 @@ the next collision, as before.
   The `spent` flag stops deciding anything. A refresh that finds a grant without `current` (one
   issued before this change) falls back to the old flag for that one rotation and writes `current`
   from then on, so nobody is signed out by the upgrade.
+- The grant now holds one sealed refresh token. Rotating the signing key leaves it unopenable. A
+  rotation already ends every sign-in, so nothing new is lost.
 - Revocation is unchanged: deleting the grant ends every token under it.
 - #276 (longer access tokens) and #277 (shorter cold starts) are no longer needed to keep anyone
   signed in. They remain ways to make a wake-up less frequent or shorter.
-- Telemetry (#274's table in infra/README.md) gains `refresh_retried` and loses `refresh_race`.
-  `refresh_replayed` keeps `replayed_after_s`, and now means a token at least two rotations old, or
-  one whose successor was used.
+- Telemetry (#274's table in infra/README.md) gains `refresh_retried`, with `retried_after_s` and
+  whether it repeated or replaced, and loses `refresh_race`. `refresh_replayed` now means a token at
+  least two rotations old, or one whose successor was used.
