@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import NoReturn, Protocol
 from urllib.parse import urlencode, urlsplit
 
 import anyio
@@ -59,6 +59,15 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 SCOPE = "libris"
 ACCESS_TOKEN_SECONDS = 60 * 60
 REFRESH_TOKEN_SECONDS = 30 * 24 * 60 * 60
+# The token before a grant's newest, presented this soon after the rotation, is
+# answered with the newest again, not a new one (ADR 0039). Two copies of one
+# refresh are processed in no set order, and only one answer reaches the
+# client, so both have to carry the same token. Long enough to cover the
+# longest cold start measured (42 s) plus the longest retry delay seen (33 s).
+REPEAT_SECONDS = 120
+# A refresh that keeps losing the grant's conditional write to other refreshes
+# gives up after this many tries, rather than retrying forever.
+REFRESH_ATTEMPTS = 5
 CODE_SECONDS = 5 * 60
 SIGN_IN_SECONDS = 10 * 60
 # A client unused for this long is forgotten. Registration is open (ADR 0035),
@@ -462,6 +471,19 @@ class _SignIn:
         )
 
 
+class RefreshContended(Exception):
+    """A refresh kept losing its grant's conditional write to other refreshes.
+
+    The grant is left as it was. Nothing in `/token`'s list of OAuth errors
+    says "try again", so this surfaces as a server error, which a client may
+    retry, rather than as `invalid_grant`, which would sign it out.
+    """
+
+
+class _ChainMoved(Exception):
+    """The grant's tokens changed after a refresh read them: decide again."""
+
+
 class _Refresh(RefreshToken):
     """A refresh token as loaded, carrying the grant it belongs to.
 
@@ -537,6 +559,11 @@ class LibrisAuthProvider:
         self._signing_key = signing_key
         self._secret_box = AESGCM(
             hashlib.sha256(b"libris client secrets:" + signing_key.encode()).digest()
+        )
+        # A separate key for the refresh token a grant keeps (ADR 0039), so a
+        # sealed client secret can never be opened as a token or the other way.
+        self._token_box = AESGCM(
+            hashlib.sha256(b"libris refresh tokens:" + signing_key.encode()).digest()
         )
         self._allowed_sub = allowed_sub or None
         self._store = store
@@ -814,9 +841,13 @@ class LibrisAuthProvider:
             _token_decision("code_reused", **_who(client))
             raise TokenError("invalid_grant", "The authorization code was already used")
         subject = authorization_code.subject or ""
-        grant, expires_at = await self._new_grant(client, subject)
+        refresh_token = secrets.token_urlsafe(32)
+        grant, expires_at = await self._new_grant(client, subject, refresh_token)
+        await self._keep_refresh(
+            client, subject, authorization_code.scopes, grant, refresh_token, expires_at
+        )
         issued = await self._issue(
-            client, subject, authorization_code.scopes, grant, expires_at
+            client, subject, authorization_code.scopes, grant, refresh_token
         )
         _token_decision("signed_in", **_who(client), grant=_grant_label(grant))
         return issued
@@ -857,11 +888,18 @@ class LibrisAuthProvider:
         refresh_token: "_Refresh",
         scopes: list[str],
     ) -> OAuthToken:
-        # Spending the token is one atomic step: it is marked spent only if
-        # nothing changed it since it was read. The marker stays for the rest
-        # of the token's life, so a later replay is recognised rather than
-        # looking like a token that never existed.
-        now = self._now()
+        """Answer a refresh, as the grant's record of its tokens decides (ADR 0039).
+
+        The grant holds `current`, the newest refresh token, and `previous`,
+        the one it replaced. Presenting `current` rotates. Presenting
+        `previous` is a retry by a client that never received `current`
+        (presenting `current` would have moved it on): soon after the rotation
+        it is answered with `current` again, later with a new token that
+        replaces it. Any other token of the grant ends the grant, because two
+        parties hold one chain and there is no telling which is the thief
+        (RFC 9700 4.14.2).
+        """
+        presented = _hash(refresh_token.token)
         details = {
             **_who(client),
             "grant": _grant_label(refresh_token.grant),
@@ -869,24 +907,188 @@ class LibrisAuthProvider:
                 {"expires_at": refresh_token.expires_at or 0}
             ),
         }
-        # A token already spent is a replay, and is recognised without writing.
-        # Writing it again would let two replays arriving together race each
-        # other, and the loser would be recorded as a race with no delay to
-        # report, which is what a fresh token's lost race looks like (#278
-        # review). The write below is still what decides a fresh token.
-        held = await self._get("refresh", _hash(refresh_token.token))
+        # Every write below is conditional on the grant as read here. One that
+        # loses to another refresh of the same grant reads again and decides
+        # again: two copies of one refresh are a rotation and a retry, not a
+        # theft, which is what ADR 0035 had to assume without `previous`.
+        for attempt in range(REFRESH_ATTEMPTS):
+            grant = await self._get("grant", refresh_token.grant)
+            if grant is None:
+                # Gone before this refresh wrote anything: ended by a
+                # revocation or a replay. Gone after a lost write: revoked
+                # while this one ran.
+                _token_decision(
+                    "grant_revoked_during_refresh" if attempt else "grant_gone",
+                    **details,
+                )
+                raise TokenError("invalid_grant", "This sign-in was revoked")
+            if not grant.get("current"):
+                # A grant from before ADR 0039, which records no tokens. Its
+                # refresh records decide, as they used to, for this one
+                # rotation, and the grant records its tokens from then on.
+                return await self._refresh_unchained(
+                    client, refresh_token, scopes, details
+                )
+            if not self._is_allowed(grant["subject"]):
+                _token_decision("account_not_allowed", **details)
+                raise TokenError(
+                    "invalid_grant", "This account can no longer use this Library"
+                )
+            now = self._now()
+            if presented == grant["current"]:
+                issued = await self._rotate(
+                    client, refresh_token, scopes, grant, now, previous=presented
+                )
+                if issued is None:
+                    continue
+                await self._mark_spent(refresh_token, now)
+                _token_decision("refreshed", **details)
+                return issued
+            if presented == grant.get("previous"):
+                since = max(now - int(grant.get("rotated_at", now)), 0)
+                if since <= REPEAT_SECONDS:
+                    current = self._open_token(
+                        refresh_token.grant, grant.get("sealed_current")
+                    )
+                    if current is not None:
+                        _token_decision(
+                            "refresh_retried",
+                            **details,
+                            answer="repeated",
+                            retried_after_s=since,
+                        )
+                        return await self._issue(
+                            client,
+                            grant["subject"],
+                            scopes or refresh_token.scopes,
+                            refresh_token.grant,
+                            current,
+                        )
+                    # Sealed under another signing key: replace it instead.
+                issued = await self._rotate(
+                    client,
+                    refresh_token,
+                    scopes,
+                    grant,
+                    now,
+                    previous=grant["previous"],
+                )
+                if issued is None:
+                    continue
+                _token_decision(
+                    "refresh_retried",
+                    **details,
+                    answer="replaced",
+                    retried_after_s=since,
+                )
+                return issued
+            await self._end_on_replay(refresh_token, presented, details)
+        _token_decision("refresh_contended", **details)
+        raise RefreshContended(
+            "Other refreshes of this sign-in kept changing it; try again"
+        )
+
+    async def _rotate(
+        self,
+        client: OAuthClientInformationFull,
+        refresh_token: "_Refresh",
+        scopes: list[str],
+        seen: dict,
+        now: int,
+        *,
+        previous: str,
+    ) -> OAuthToken | None:
+        """Make a new `current`, if the grant's tokens are still as `seen`.
+
+        Returns None, writing nothing that lasts, when another refresh or a
+        revocation changed the grant first: the caller reads it again.
+        """
+        grant_id = refresh_token.grant
+        subject = seen["subject"]
+        granted = scopes or refresh_token.scopes
+        successor = secrets.token_urlsafe(32)
+        expires_at = now + REFRESH_TOKEN_SECONDS
+        # The successor's record is written before the grant names it, so a
+        # token the grant names always has a record to be loaded by.
+        await self._keep_refresh(
+            client, subject, granted, grant_id, successor, expires_at
+        )
+        chain = {
+            **self._chain(grant_id, successor, now),
+            "previous": previous,
+            "expires_at": expires_at,
+        }
+
+        def advance(grant: dict) -> dict:
+            if (grant.get("current"), grant.get("previous")) != (
+                seen.get("current"),
+                seen.get("previous"),
+            ):
+                raise _ChainMoved
+            return {**grant, **chain}
+
+        try:
+            # Never creates: a grant revoked meanwhile stays revoked.
+            before = await self._transition("grant", grant_id, advance, expires_at)
+        except _ChainMoved:
+            before = None
+        if before is None:
+            await self._delete("refresh", _hash(successor))
+            return None
+        return await self._issue(client, subject, granted, grant_id, successor)
+
+    async def _mark_spent(self, refresh_token: "_Refresh", now: int) -> None:
+        """Stamp a rotated token for telemetry: a later replay of it can then
+        say how long after the rotation it came (#274). It decides nothing."""
+        await self._transition(
+            "refresh",
+            _hash(refresh_token.token),
+            lambda record: (
+                record
+                if record.get("spent")
+                else {**record, "spent": True, "spent_at": now}
+            ),
+            int(refresh_token.expires_at or 0),
+        )
+
+    async def _end_on_replay(
+        self, refresh_token: "_Refresh", presented: str, details: dict
+    ) -> NoReturn:
+        held = await self._get("refresh", presented)
+        spent_at = None if held is None else held.get("spent_at")
+        await self._delete("grant", refresh_token.grant)
+        _token_decision(
+            "refresh_replayed",
+            **details,
+            replayed_after_s=(
+                None if spent_at is None else max(self._now() - spent_at, 0)
+            ),
+        )
+        raise TokenError("invalid_grant", "This refresh token was reused")
+
+    async def _refresh_unchained(
+        self,
+        client: OAuthClientInformationFull,
+        refresh_token: "_Refresh",
+        scopes: list[str],
+        details: dict,
+    ) -> OAuthToken:
+        """Refresh under a grant from before ADR 0039, the way ADR 0035 did.
+
+        Spending the token is one atomic step on its own record, and a token
+        already spent, or spent by another request in the same instant, ends
+        the grant. A successful refresh leaves the grant recording its tokens,
+        so its next refresh follows ADR 0039.
+        """
+        now = self._now()
+        presented = _hash(refresh_token.token)
+        held = await self._get("refresh", presented)
         if held is not None and held.get("spent"):
             before: dict | None = held
         else:
-            # Only the first spend is timestamped, so a replay can say how
-            # long after the rotation it came (#274). A record spent between
-            # the read above and this write is left as it was: one spent
-            # before spent_at existed has no rotation time to report, and
-            # stamping it now would make a later replay of it look like an
-            # immediate retry (#278 review).
             before = await self._transition(
                 "refresh",
-                _hash(refresh_token.token),
+                presented,
                 lambda record: (
                     record
                     if record.get("spent")
@@ -895,24 +1097,16 @@ class LibrisAuthProvider:
                 int(refresh_token.expires_at or 0),
             )
         if before is None or before.get("spent"):
-            # Spent already, or spent by another request in the same instant.
-            # Either way two parties presented one token, one of them is not
-            # the client it was issued to, and there is no telling which, so
-            # the whole sign-in ends (RFC 9700 4.14.2). Refusing only this
-            # request would leave whoever won holding a live successor.
             await self._delete("grant", refresh_token.grant)
             if before is None:
                 _token_decision("refresh_race", **details)
             else:
-                # The clock read again, not `now`: another request may have
-                # spent the token while this one waited on the store, and its
-                # spent_at would then be later than `now` (#278 review).
                 spent_at = before.get("spent_at")
                 _token_decision(
                     "refresh_replayed",
                     **details,
                     replayed_after_s=(
-                        None if spent_at is None else self._now() - spent_at
+                        None if spent_at is None else max(self._now() - spent_at, 0)
                     ),
                 )
             raise TokenError("invalid_grant", "This refresh token was reused")
@@ -921,25 +1115,37 @@ class LibrisAuthProvider:
             raise TokenError(
                 "invalid_grant", "This account can no longer use this Library"
             )
+        granted = scopes or before["scopes"]
+        successor = secrets.token_urlsafe(32)
+        expires_at = self._now() + REFRESH_TOKEN_SECONDS
+        await self._keep_refresh(
+            client,
+            before["subject"],
+            granted,
+            refresh_token.grant,
+            successor,
+            expires_at,
+        )
+        chain = {
+            **self._chain(refresh_token.grant, successor, now),
+            "previous": presented,
+            "expires_at": expires_at,
+        }
         # Extend the grant only if it still exists. Writing it outright would
         # bring back a grant that a revocation deleted after the checks above,
         # and every token the revocation was meant to end along with it.
-        expires_at = self._now() + REFRESH_TOKEN_SECONDS
         extended = await self._transition(
             "grant",
             refresh_token.grant,
-            lambda grant: {**grant, "expires_at": expires_at},
+            lambda grant: {**grant, **chain},
             expires_at,
         )
         if extended is None:
+            await self._delete("refresh", _hash(successor))
             _token_decision("grant_revoked_during_refresh", **details)
             raise TokenError("invalid_grant", "This sign-in was revoked")
         issued = await self._issue(
-            client,
-            before["subject"],
-            scopes or before["scopes"],
-            refresh_token.grant,
-            expires_at,
+            client, before["subject"], granted, refresh_token.grant, successor
         )
         _token_decision("refreshed", **details)
         return issued
@@ -989,16 +1195,18 @@ class LibrisAuthProvider:
     # Internals ----------------------------------------------------------
 
     async def _new_grant(
-        self, client: OAuthClientInformationFull, subject: str
+        self, client: OAuthClientInformationFull, subject: str, refresh_token: str
     ) -> tuple[str, int]:
         """Start a grant: one sign-in, which every token issued from it shares.
 
         Through any number of refreshes, the tokens carry its id, so deleting
         it revokes all of them. Only a new sign-in creates one; a refresh can
-        only extend a grant that still exists.
+        only extend a grant that still exists. It starts out naming
+        `refresh_token` as its `current` (ADR 0039).
         """
         grant = secrets.token_urlsafe(16)
-        expires_at = self._now() + REFRESH_TOKEN_SECONDS
+        now = self._now()
+        expires_at = now + REFRESH_TOKEN_SECONDS
         await self._put(
             "grant",
             grant,
@@ -1006,10 +1214,71 @@ class LibrisAuthProvider:
                 "client_id": client.client_id or "",
                 "subject": subject,
                 "expires_at": expires_at,
+                **self._chain(grant, refresh_token, now),
+                "previous": None,
             },
             expires_at,
         )
         return grant, expires_at
+
+    def _chain(self, grant: str, refresh_token: str, now: int) -> dict:
+        """The fields that name a grant's newest refresh token (ADR 0039).
+
+        The token is kept twice: as a hash, to recognise it, and sealed, so a
+        prompt retry can be given it again. Sealed under a key derived from
+        the signing key, which lives in Key Vault and not here, with the grant
+        id bound in, so a copy of the store holds no live token and a sealed
+        token moved onto another grant will not open.
+        """
+        nonce = secrets.token_bytes(12)
+        return {
+            "current": _hash(refresh_token),
+            "sealed_current": {
+                "nonce": b64encode(nonce).decode(),
+                "ciphertext": b64encode(
+                    self._token_box.encrypt(
+                        nonce, refresh_token.encode(), grant.encode()
+                    )
+                ).decode(),
+            },
+            "rotated_at": now,
+        }
+
+    def _open_token(self, grant: str, sealed: dict | None) -> str | None:
+        """A grant's sealed refresh token, or None if it will not open here."""
+        if not sealed:
+            return None
+        try:
+            return self._token_box.decrypt(
+                b64decode(sealed["nonce"]),
+                b64decode(sealed["ciphertext"]),
+                grant.encode(),
+            ).decode()
+        except (InvalidTag, KeyError, ValueError):
+            return None
+
+    async def _keep_refresh(
+        self,
+        client: OAuthClientInformationFull,
+        subject: str,
+        scopes: list[str],
+        grant: str,
+        refresh_token: str,
+        expires_at: int,
+    ) -> None:
+        """Record a refresh token by its hash, so it can be loaded when presented."""
+        await self._put(
+            "refresh",
+            _hash(refresh_token),
+            {
+                "client_id": client.client_id or "",
+                "subject": subject,
+                "scopes": scopes,
+                "grant": grant,
+                "expires_at": expires_at,
+            },
+            expires_at,
+        )
 
     async def _issue(
         self,
@@ -1017,21 +1286,20 @@ class LibrisAuthProvider:
         subject: str,
         scopes: list[str],
         grant: str,
-        expires_at: int,
+        refresh_token: str,
     ) -> OAuthToken:
-        """Issue an access and refresh token under a grant that already exists.
+        """Answer with a new access token and `refresh_token`, already recorded.
 
         Never writes the grant. A revocation that lands while this runs leaves
         these tokens pointing at a grant that is gone, so they are refused.
         """
         now = self._now()
-        client_id = client.client_id or ""
         access_token = jwt.encode(
             {
                 "iss": self.public_url,
                 "aud": self.resource_url,
                 "sub": subject,
-                "client_id": client_id,
+                "client_id": client.client_id or "",
                 "scope": " ".join(scopes),
                 "grant": grant,
                 "iat": now,
@@ -1040,19 +1308,6 @@ class LibrisAuthProvider:
             },
             self._signing_key,
             algorithm="HS256",
-        )
-        refresh_token = secrets.token_urlsafe(32)
-        await self._put(
-            "refresh",
-            _hash(refresh_token),
-            {
-                "client_id": client_id,
-                "subject": subject,
-                "scopes": scopes,
-                "grant": grant,
-                "expires_at": expires_at,
-            },
-            expires_at,
         )
         await self._keep_client(client)
         return OAuthToken(

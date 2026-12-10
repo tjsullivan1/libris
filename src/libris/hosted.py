@@ -216,6 +216,7 @@ def create_app(
     registrations_per_hour: int = REGISTRATIONS_PER_HOUR,
     sign_ins_per_client_per_hour: int = SIGN_INS_PER_CLIENT_PER_HOUR,
     clock: Callable[[], float] = time.monotonic,
+    token_clock: Callable[[], float] = time.time,
     library: LibraryStore | None = None,
     intents: IntentRecorder | None = None,
 ) -> Starlette:
@@ -230,6 +231,7 @@ def create_app(
         sign_ins_per_client_per_hour: How many sign-ins one client may start in
             any hour.
         clock: The time, for the write limits.
+        token_clock: The wall-clock time, for what tokens and grants record.
         library: What the tools answer from. Defaults to the books `libris
             sync` pushed to Cosmos, when an endpoint is configured.
         intents: Where an add or update is recorded for sync to apply.
@@ -258,6 +260,7 @@ def create_app(
         store=store,
         identity=identity,
         sign_ins_per_client_per_hour=sign_ins_per_client_per_hour,
+        clock=token_clock,
         limit_clock=clock,
     )
     if library is None and settings.cosmos_endpoint:
