@@ -956,9 +956,12 @@ class LibrisAuthProvider:
                 # A grant from before ADR 0039, which records no tokens. Its
                 # refresh records decide, as they used to, for this one
                 # rotation, and the grant records its tokens from then on.
-                return await self._refresh_unchained(
+                issued = await self._refresh_unchained(
                     client, refresh_token, scopes, details
                 )
+                if issued is None:
+                    continue
+                return issued
             if not self._is_allowed(grant["subject"]):
                 _token_decision("account_not_allowed", **details)
                 raise TokenError(
@@ -1134,8 +1137,14 @@ class LibrisAuthProvider:
         refresh_token: "_Refresh",
         scopes: list[str],
         details: dict,
-    ) -> OAuthToken:
+    ) -> OAuthToken | None:
         """Refresh under a grant from before ADR 0039, the way ADR 0035 did.
+
+        Returns None when the grant turns out to record its tokens after all.
+        The read that sent this request here may be stale: another refresh
+        may already have rotated the token and upgraded the grant, and the
+        token presented is then that grant's `previous`, which ADR 0039
+        answers. The caller reads again and decides by it (#281 review).
 
         Spending the token is one atomic step on its own record, and a token
         already spent, or spent by another request in the same instant, ends
@@ -1159,7 +1168,18 @@ class LibrisAuthProvider:
                 int(refresh_token.expires_at or 0),
             )
         if before is None or before.get("spent"):
-            await self._delete("grant", refresh_token.grant)
+            # Ended only while the grant still records no tokens. If it does,
+            # the spend that made this look like a replay was the rotation
+            # that upgraded it.
+            if (
+                not await self._delete_if(
+                    "grant", refresh_token.grant, lambda grant: not grant.get("current")
+                )
+                and (await self._get("grant", refresh_token.grant)) is not None
+            ):
+                # Still there, so not ended by another replay: upgraded, or
+                # changed while this ran. Decide again from it.
+                return None
             if before is None:
                 _token_decision("refresh_race", **details)
             else:

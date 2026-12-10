@@ -1520,13 +1520,15 @@ def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
     )
     both_have_read = threading.Barrier(2, timeout=5)
     plain_get = store.get
+    reads: list[str] = []
 
     def hold_at_grant(kind: str, key: str) -> dict | None:
         # Both read the live grant before either ends it. A spent token is
         # never written, so holding at a write would hold nothing (#281
         # review), and the second would sometimes find the grant gone.
         record = plain_get(kind, key)
-        if kind == "grant":
+        if kind == "grant" and len(reads) < 2:
+            reads.append(key)
             both_have_read.wait()
         return record
 
@@ -1759,6 +1761,36 @@ def test_a_stale_read_cannot_end_a_sign_in_for_presenting_its_newest_token(
     # is conditional on the grant as it is, which names U as newest, so U
     # rotates as it should
     assert not isinstance(outcome, TokenError)
+    assert grants(store) == [grant_key]
+
+
+def test_a_stale_read_of_an_upgraded_grant_cannot_end_its_sign_in(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a sign-in from before ADR 0039 whose first refresh rotated T to U
+    # and upgraded the grant, and a read of the grant from before that upgrade
+    registered, issued = signed_in(store, google)
+    legacy_grants(store)
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+    stale = store.get("grant", grant_key)
+
+    async def exchange_it(refresh_token: str) -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    first = anyio.run(exchange_it, issued["refresh_token"])
+
+    # When the client retries T, and the stale read sends it down the old path,
+    # where T looks spent
+    outcome = exchanged_with_stale_grant(
+        provider, store, registered, issued["refresh_token"], stale
+    )
+
+    # Then the sign-in is not ended: the grant records its tokens now, T is
+    # its previous, and the retry is given U again
+    assert not isinstance(outcome, TokenError)
+    assert outcome.refresh_token == first.refresh_token
     assert grants(store) == [grant_key]
 
 
