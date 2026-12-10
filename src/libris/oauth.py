@@ -1213,19 +1213,29 @@ class LibrisAuthProvider:
             "previous": presented,
             "expires_at": expires_at,
         }
-        # Extend the grant only if it still exists. Writing it outright would
-        # bring back a grant that a revocation deleted after the checks above,
-        # and every token the revocation was meant to end along with it.
-        extended = await self._transition(
-            "grant",
-            refresh_token.grant,
-            lambda grant: {**grant, **chain},
-            expires_at,
-        )
+
+        # Extend the grant only if it still exists, and only while it still
+        # records no tokens. Writing it outright would bring back a grant that
+        # a revocation deleted after the checks above. And if another refresh
+        # has upgraded it meanwhile, the read that sent this one here was
+        # stale: overwriting would hand a token that grant has since replaced
+        # a live successor (#281 review). Either way, the successor is
+        # withdrawn and the caller reads again and decides by the grant as it
+        # is.
+        def upgrade(grant: dict) -> dict:
+            if grant.get("current"):
+                raise _ChainMoved
+            return {**grant, **chain}
+
+        try:
+            extended = await self._transition(
+                "grant", refresh_token.grant, upgrade, expires_at
+            )
+        except _ChainMoved:
+            extended = None
         if extended is None:
             await self._delete("refresh", _hash(successor))
-            _token_decision("grant_revoked_during_refresh", **details)
-            raise TokenError("invalid_grant", "This sign-in was revoked")
+            return None
         issued = await self._issue(
             client, before["subject"], granted, refresh_token.grant, successor
         )
