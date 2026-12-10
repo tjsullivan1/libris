@@ -108,6 +108,24 @@ class CosmosAuthStore:
             return None
         return before
 
+    def delete_if(self, kind: str, key: str, condition: Callable[[dict], bool]) -> bool:
+        item_id = f"{kind}:{key}"
+        item = self._read(item_id)
+        if item is None or "data" not in item or not condition(item["data"]):
+            return False
+        # Delete only the version the condition was checked against. The read
+        # may be stale, but the etag is checked against the record as it is.
+        try:
+            self._container.delete_item(
+                item_id,
+                partition_key=item_id,
+                etag=item["_etag"],
+                match_condition=MatchConditions.IfNotModified,
+            )
+        except (ResourceNotFoundError, CosmosAccessConditionFailedError):
+            return False
+        return True
+
     def delete(self, kind: str, key: str) -> None:
         item_id = f"{kind}:{key}"
         try:

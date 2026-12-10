@@ -347,9 +347,13 @@ class AuthStore(Protocol):
     Anything a client could present (a code, a refresh token) is keyed by its
     hash, so a copy of the store holds nothing that works.
 
-    `take` and `transition` are the two operations that must be atomic, because
-    concurrent requests decide things by them: who redeemed a code, whether a
-    refresh token was used twice, whether a grant survived a revocation.
+    `take`, `transition` and `delete_if` are the operations that must be
+    atomic, because concurrent requests decide things by them: who redeemed a
+    code, whether a refresh token was used twice, whether a grant survived a
+    revocation, whether a grant's tokens were still what a refresh read. A
+    plain read may be stale (Cosmos is read at Session consistency, and
+    another replica's session is not this one's), so nothing is decided by a
+    read alone: each decision is confirmed by one of these.
     """
 
     def put(self, kind: str, key: str, data: dict, expires_at: int) -> None:
@@ -381,6 +385,13 @@ class AuthStore(Protocol):
 
     def delete(self, kind: str, key: str) -> None:
         """Remove a record if it exists."""
+        ...
+
+    def delete_if(self, kind: str, key: str, condition: Callable[[dict], bool]) -> bool:
+        """Remove a record if `condition(record)` holds and nothing changed it since.
+
+        Returns True only if this call removed it.
+        """
         ...
 
 
@@ -439,6 +450,17 @@ class MemoryAuthStore:
     def delete(self, kind: str, key: str) -> None:
         with self._lock:
             self.records.pop((kind, key), None)
+
+    def delete_if(self, kind: str, key: str, condition: Callable[[dict], bool]) -> bool:
+        held = self.records.get((kind, key))
+        if held is None or not condition(json.loads(held[0])):
+            return False
+        self.between_read_and_write(kind, key)
+        with self._lock:
+            if self.records.get((kind, key)) != held:
+                return False
+            del self.records[(kind, key)]
+        return True
 
 
 @dataclass
@@ -500,6 +522,14 @@ def _who(client: OAuthClientInformationFull) -> dict[str, str]:
         "client_id": client.client_id or "",
         "client_name": client.client_name or "",
     }
+
+
+def _same_chain(grant: dict, seen: dict) -> bool:
+    """Whether a grant still names the tokens it named when `seen` was read."""
+    return (grant.get("current"), grant.get("previous")) == (
+        seen.get("current"),
+        seen.get("previous"),
+    )
 
 
 def _hash(token: str) -> str:
@@ -950,7 +980,13 @@ class LibrisAuthProvider:
                     current = self._open_token(
                         refresh_token.grant, grant.get("sealed_current")
                     )
-                    if current is not None:
+                    # Confirmed by a conditional write, not taken from the
+                    # read: a stale read can still name a `previous` that has
+                    # since moved on, and repeating its `current` then would
+                    # hand a replayed token a live one (#281 review).
+                    if current is not None and await self._still(
+                        refresh_token.grant, grant, now
+                    ):
                         _token_decision(
                             "refresh_retried",
                             **details,
@@ -964,6 +1000,8 @@ class LibrisAuthProvider:
                             refresh_token.grant,
                             current,
                         )
+                    if current is not None:
+                        continue
                     # Sealed under another signing key: replace it instead.
                 issued = await self._rotate(
                     client,
@@ -982,7 +1020,14 @@ class LibrisAuthProvider:
                     retried_after_s=since,
                 )
                 return issued
-            await self._end_on_replay(refresh_token, presented, details)
+            # Ended only if the grant's tokens are still the ones that made this
+            # a replay. A stale read may not yet know a token that is in fact
+            # `current`, and deleting on it would end a sign-in for presenting
+            # the right token (#281 review). Otherwise read again and decide.
+            if await self._delete_if(
+                "grant", refresh_token.grant, lambda held: _same_chain(held, grant)
+            ):
+                await self._end_on_replay(refresh_token, presented, details)
         _token_decision("refresh_contended", **details)
         raise RefreshContended(
             "Other refreshes of this sign-in kept changing it; try again"
@@ -1020,10 +1065,7 @@ class LibrisAuthProvider:
         }
 
         def advance(grant: dict) -> dict:
-            if (grant.get("current"), grant.get("previous")) != (
-                seen.get("current"),
-                seen.get("previous"),
-            ):
+            if not _same_chain(grant, seen):
                 raise _ChainMoved
             return {**grant, **chain}
 
@@ -1036,6 +1078,27 @@ class LibrisAuthProvider:
             await self._delete("refresh", _hash(successor))
             return None
         return await self._issue(client, subject, granted, grant_id, successor)
+
+    async def _still(self, grant_id: str, seen: dict, now: int) -> bool:
+        """Whether the grant's tokens are still as `seen`, confirmed by a write.
+
+        A read alone may be stale. The write is conditional on the version it
+        replaces, which Cosmos checks against the record as it is, so it
+        succeeds only if nothing has moved the grant on.
+        """
+
+        def unchanged(grant: dict) -> dict:
+            if not _same_chain(grant, seen):
+                raise _ChainMoved
+            return {**grant, "repeated_at": now}
+
+        try:
+            before = await self._transition(
+                "grant", grant_id, unchanged, int(seen["expires_at"])
+            )
+        except _ChainMoved:
+            return False
+        return before is not None
 
     async def _mark_spent(self, refresh_token: "_Refresh", now: int) -> None:
         """Stamp a rotated token for telemetry: a later replay of it can then
@@ -1056,7 +1119,6 @@ class LibrisAuthProvider:
     ) -> NoReturn:
         held = await self._get("refresh", presented)
         spent_at = None if held is None else held.get("spent_at")
-        await self._delete("grant", refresh_token.grant)
         _token_decision(
             "refresh_replayed",
             **details,
@@ -1385,3 +1447,10 @@ class LibrisAuthProvider:
 
     async def _delete(self, kind: str, key: str) -> None:
         await anyio.to_thread.run_sync(self._store.delete, kind, key)
+
+    async def _delete_if(
+        self, kind: str, key: str, condition: Callable[[dict], bool]
+    ) -> bool:
+        return await anyio.to_thread.run_sync(
+            self._store.delete_if, kind, key, condition
+        )

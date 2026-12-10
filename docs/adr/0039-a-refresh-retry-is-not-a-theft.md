@@ -150,5 +150,12 @@ Built as decided, with two differences:
   anything, and `grant_revoked_during_refresh` only after one of its writes lost. A second copy of a
   replay therefore reads as `grant_gone`, not as a second replay.
 
+**No decision rests on a read alone.** Cosmos is read at Session consistency, so a read on one
+replica can lag a write made on another. Rotating, replacing, repeating and ending are each
+confirmed by a write conditional on the version read: a repeat by a write that checks the tokens
+are still as read, an ending by a delete that checks the same. A write that loses reads again and
+decides again. Review caught the two that first went by the read alone (#281). One could hand a
+replayed token a live one, and the other could end a sign-in for presenting its newest token.
+
 The repeated token is sealed under its own key, derived from the signing key with a different
 label from the client secrets' key, so neither kind of sealed value opens as the other.

@@ -1519,12 +1519,16 @@ def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
         record["expires_at"],
     )
     both_have_read = threading.Barrier(2, timeout=5)
+    plain_get = store.get
 
-    def hold_refresh(kind: str, key: str) -> None:
-        if kind == "refresh":
+    def hold_at_grant(kind: str, key: str) -> dict | None:
+        # Both read the live grant before either ends it. A spent token is
+        # never written, so holding at a write would hold nothing (#281
+        # review), and the second would sometimes find the grant gone.
+        record = plain_get(kind, key)
+        if kind == "grant":
             both_have_read.wait()
-
-    store.between_read_and_write = hold_refresh
+        return record
 
     async def replay(token: object) -> None:
         with pytest.raises(TokenError):
@@ -1540,14 +1544,17 @@ def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
             for _ in range(2)
         ]
         assert None not in loaded
-        async with anyio.create_task_group() as group:
-            for token in loaded:
-                group.start_soon(replay, token)
+        store.get = hold_at_grant
+        try:
+            async with anyio.create_task_group() as group:
+                for token in loaded:
+                    group.start_soon(replay, token)
+        finally:
+            store.get = plain_get
 
     # When they arrive together
     with caplog.at_level("INFO", logger="libris.oauth"):
         anyio.run(together)
-    store.between_read_and_write = lambda kind, key: None
 
     # Then each is recorded as the replay it is, with its delay, and neither as
     # a race: there was no fresh token for them to race over
@@ -1577,9 +1584,13 @@ def test_two_copies_of_one_refresh_at_once_are_both_given_the_same_token(
     registered, issued = signed_in(store, google)
     provider = provider_over(store, google)
     both_have_read = threading.Barrier(2, timeout=5)
+    held: list[str] = []
 
     def hold_grant(kind: str, key: str) -> None:
-        if kind == "grant":
+        # Only each request's first write: the retry then confirms itself
+        # with a write of its own, which has nothing to wait for.
+        if kind == "grant" and len(held) < 2:
+            held.append(key)
             both_have_read.wait()
 
     store.between_read_and_write = hold_grant
@@ -1660,6 +1671,95 @@ def test_a_refresh_that_read_the_grant_before_another_rotated_it_is_a_retry(
         store.get("grant", grant_key)["current"]
         == hashlib.sha256(first.refresh_token.encode()).hexdigest()
     )
+
+
+def exchanged_with_stale_grant(
+    provider: LibrisAuthProvider,
+    store: MemoryAuthStore,
+    registered: OAuthClientInformationFull,
+    refresh_token: str,
+    snapshot: dict,
+) -> object:
+    """Exchange `refresh_token`, with the first read of its grant serving
+    `snapshot`, as a lagging Cosmos replica would."""
+    plain_get = store.get
+
+    async def exchange_it() -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        served: list[str] = []
+
+        def once_stale(kind: str, key: str) -> dict | None:
+            if kind == "grant" and not served:
+                served.append(key)
+                return snapshot
+            return plain_get(kind, key)
+
+        store.get = once_stale
+        try:
+            return await provider.exchange_refresh_token(registered, token, [])
+        except TokenError as refused:
+            return refused
+        finally:
+            store.get = plain_get
+
+    return anyio.run(exchange_it)
+
+
+def test_a_stale_read_cannot_make_a_replay_look_like_a_retry(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a sign-in that rotated twice, T to U to V, and a read of its grant
+    # that still shows the first rotation: U newest, T before it
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+
+    async def exchange_it(refresh_token: str) -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    first = anyio.run(exchange_it, issued["refresh_token"])
+    stale = store.get("grant", grant_key)
+    anyio.run(exchange_it, first.refresh_token)
+
+    # When T is presented again, and the stale read is what it sees first
+    outcome = exchanged_with_stale_grant(
+        provider, store, registered, issued["refresh_token"], stale
+    )
+
+    # Then it is not handed U, which it could trade for a live token: the
+    # retry is confirmed against the grant as it is, where T is two
+    # rotations old, so this is a replay and the sign-in ends
+    assert isinstance(outcome, TokenError)
+    assert grants(store) == []
+
+
+def test_a_stale_read_cannot_end_a_sign_in_for_presenting_its_newest_token(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a sign-in that rotated T to U, and a read of its grant from before
+    # that rotation, which doesn't know U
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+    stale = store.get("grant", grant_key)
+
+    async def exchange_it(refresh_token: str) -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    first = anyio.run(exchange_it, issued["refresh_token"])
+
+    # When U is presented, and the stale read is what it sees first
+    outcome = exchanged_with_stale_grant(
+        provider, store, registered, first.refresh_token, stale
+    )
+
+    # Then the sign-in is not ended on the strength of that read: ending it
+    # is conditional on the grant as it is, which names U as newest, so U
+    # rotates as it should
+    assert not isinstance(outcome, TokenError)
+    assert grants(store) == [grant_key]
 
 
 def test_a_refresh_that_keeps_losing_the_grant_gives_up_and_leaves_it(
