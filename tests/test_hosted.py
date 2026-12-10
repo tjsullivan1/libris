@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from base64 import urlsafe_b64encode
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -46,11 +46,14 @@ from libris.hosted import (  # noqa: E402
 from libris.intents import IntentQueue  # noqa: E402
 from libris.markdown import create_book_note  # noqa: E402
 from libris.oauth import (  # noqa: E402
+    ACCESS_TOKEN_SECONDS,
     CONSENT_COOKIE,
+    REPEAT_SECONDS,
     GoogleAccount,
     GoogleIdentity,
     LibrisAuthProvider,
     MemoryAuthStore,
+    RefreshContended,
     SignInFailed,
     account_from_id_token,
 )
@@ -633,7 +636,8 @@ def test_a_refresh_token_rotates(client: TestClient) -> None:
     assert renewed.status_code == 200, renewed.text
     assert renewed.json()["refresh_token"] != issued["refresh_token"]
     assert list_tools(client, renewed.json()["access_token"]).status_code == 200
-    # And the old refresh token is spent
+    # And once the new one has been used, the old one no longer works
+    assert refresh(renewed.json()["refresh_token"]).status_code == 200
     assert refresh(issued["refresh_token"]).status_code == 400
 
 
@@ -1100,30 +1104,170 @@ def test_revoking_one_sign_in_leaves_another_alone(client: TestClient) -> None:
     assert list_tools(client, second["access_token"]).status_code == 200
 
 
-def test_a_replayed_refresh_token_ends_the_thiefs_sign_in_too(
-    client: TestClient,
+@pytest.fixture
+def now() -> list[float]:
+    # Starts at the real time: the SDK checks a code's expiry against it.
+    return [time.time()]
+
+
+@pytest.fixture
+def timed(
+    google: FakeGoogle, store: MemoryAuthStore, now: list[float]
+) -> Iterator[TestClient]:
+    """A hosted app whose clock the test moves."""
+    app = create_app(
+        settings(), store=store, identity=google, token_clock=lambda: now[0]
+    )
+    with TestClient(app, base_url=PUBLIC_URL) as test_client:
+        yield test_client
+
+
+def refreshed(client: TestClient, client_id: str, token: str) -> dict:
+    response = refresh(client, client_id, token)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def grants(store: MemoryAuthStore) -> list[str]:
+    return [key for kind, key in store.records if kind == "grant"]
+
+
+def test_a_prompt_retry_is_given_the_same_refresh_token_again(
+    timed: TestClient, now: list[float], store: MemoryAuthStore
 ) -> None:
-    # Given a refresh token that a thief redeemed before its owner did
-    client_id, issued = tokens(client)
-    stolen = refresh(client, client_id, issued["refresh_token"]).json()
-    assert list_tools(client, stolen["access_token"]).status_code == 200
+    # Given a client whose refresh was answered, but the answer never reached
+    # it, as when the refresh woke the app and the client gave up waiting
+    client_id, issued = tokens(timed)
+    lost = refreshed(timed, client_id, issued["refresh_token"])
 
-    # When the owner presents the same token, now spent
-    replayed = refresh(client, client_id, issued["refresh_token"])
+    # When it sends the same refresh again, inside the repeat window
+    now[0] += REPEAT_SECONDS
+    again = refreshed(timed, client_id, issued["refresh_token"])
 
-    # Then the owner is refused, and the thief's tokens stop working too:
-    # refusing the replay alone would leave the thief holding a live sign-in
+    # Then it gets the very refresh token it missed, and the sign-in carries
+    # on from there. (Its access token is not tried: it was issued at the
+    # test's clock, which is now ahead of the real one.)
+    assert again["refresh_token"] == lost["refresh_token"]
+    refreshed(timed, client_id, again["refresh_token"])
+    assert grants(store)
+
+
+def test_a_late_retry_replaces_the_token_it_never_received(
+    timed: TestClient, now: list[float], store: MemoryAuthStore
+) -> None:
+    # Given a client that never received its refreshed token
+    client_id, issued = tokens(timed)
+    lost = refreshed(timed, client_id, issued["refresh_token"])
+
+    # When it sends the same refresh again, after the repeat window
+    now[0] += REPEAT_SECONDS + 1
+    retried = refreshed(timed, client_id, issued["refresh_token"])
+
+    # Then it gets a new refresh token, and keeps its sign-in
+    assert retried["refresh_token"] != lost["refresh_token"]
+    assert grants(store)
+    # And the token it never received is dead: whoever presents it is not the
+    # client, so the sign-in ends
+    assert refresh(timed, client_id, lost["refresh_token"]).status_code == 400
+    assert grants(store) == []
+
+
+def test_a_token_whose_successor_was_used_ends_the_sign_in(
+    timed: TestClient, store: MemoryAuthStore
+) -> None:
+    # Given a client that refreshed, and then refreshed with the new token
+    client_id, issued = tokens(timed)
+    renewed = refreshed(timed, client_id, issued["refresh_token"])
+    newest = refreshed(timed, client_id, renewed["refresh_token"])
+
+    # When the first token comes back, now two rotations old
+    replayed = refresh(timed, client_id, issued["refresh_token"])
+
+    # Then the client did receive its successor, so this is not a retry: two
+    # parties hold one chain, and the whole sign-in ends
     assert replayed.status_code == 400
-    assert list_tools(client, stolen["access_token"]).status_code == 401
-    assert refresh(client, client_id, stolen["refresh_token"]).status_code == 400
+    assert grants(store) == []
+    assert list_tools(timed, newest["access_token"]).status_code == 401
+    assert refresh(timed, client_id, newest["refresh_token"]).status_code == 400
+
+
+def test_a_thief_who_redeemed_first_is_cut_off_after_the_clients_late_retry(
+    timed: TestClient, now: list[float], store: MemoryAuthStore
+) -> None:
+    # Given a thief who redeemed a copied refresh token before its owner did
+    client_id, issued = tokens(timed)
+    thief = refreshed(timed, client_id, issued["refresh_token"])
+
+    # When the owner presents it later, as a late retry
+    now[0] += REPEAT_SECONDS + 1
+    owner = refreshed(timed, client_id, issued["refresh_token"])
+
+    # Then the thief's token was replaced, and the thief's next refresh ends
+    # the sign-in, with the owner's tokens in it
+    assert refresh(timed, client_id, thief["refresh_token"]).status_code == 400
+    assert grants(store) == []
+    assert refresh(timed, client_id, owner["refresh_token"]).status_code == 400
+
+
+def test_a_thief_who_keeps_the_old_token_is_cut_off_by_the_clients_next_refresh(
+    timed: TestClient, now: list[float], store: MemoryAuthStore
+) -> None:
+    # Given an owner who refreshed, and a thief holding the token before
+    client_id, issued = tokens(timed)
+    owner = refreshed(timed, client_id, issued["refresh_token"])
+
+    # When the thief presents it after the repeat window, replacing the
+    # owner's token, as ADR 0039 accepts
+    now[0] += REPEAT_SECONDS + 1
+    thief = refreshed(timed, client_id, issued["refresh_token"])
+    assert grants(store)
+
+    # Then the owner's next refresh presents a dead token, which ends the
+    # sign-in, and the thief's token with it
+    now[0] += REPEAT_SECONDS + 1
+    assert refresh(timed, client_id, owner["refresh_token"]).status_code == 400
+    assert grants(store) == []
+    assert refresh(timed, client_id, thief["refresh_token"]).status_code == 400
+
+
+def test_two_holders_in_step_share_a_sign_in_until_one_falls_out_of_step(
+    timed: TestClient, now: list[float], store: MemoryAuthStore
+) -> None:
+    # This pins the exposure ADR 0039 accepts, so that changing it is a
+    # decision rather than an accident. Given a thief holding a copy of the
+    # owner's refresh token
+    client_id, issued = tokens(timed)
+    token = issued["refresh_token"]
+
+    # When, twice, the thief refreshes and the owner refreshes a second later
+    for _ in range(2):
+        thief = refreshed(timed, client_id, token)
+        now[0] += 1
+        owner = refreshed(timed, client_id, token)
+
+        # Then both are given the same token, and the sign-in survives
+        assert owner["refresh_token"] == thief["refresh_token"]
+        token = owner["refresh_token"]
+        now[0] += ACCESS_TOKEN_SECONDS
+    assert grants(store)
+
+    # And once the owner refreshes outside the window, the thief is cut off
+    # at their next refresh
+    thief = refreshed(timed, client_id, token)
+    now[0] += REPEAT_SECONDS + 1
+    refreshed(timed, client_id, token)
+    assert refresh(timed, client_id, thief["refresh_token"]).status_code == 400
+    assert grants(store) == []
 
 
 def test_a_replay_ends_only_its_own_sign_in(client: TestClient) -> None:
-    # Given two sign-ins, and a replay within the first
+    # Given two sign-ins, and a replay within the first: a token two
+    # rotations old
     first_id, first = tokens(client)
     _, second = tokens(client)
-    refresh(client, first_id, first["refresh_token"])
-    refresh(client, first_id, first["refresh_token"])
+    renewed = refreshed(client, first_id, first["refresh_token"])
+    refreshed(client, first_id, renewed["refresh_token"])
+    assert refresh(client, first_id, first["refresh_token"]).status_code == 400
 
     # Then the other sign-in is untouched
     assert list_tools(client, second["access_token"]).status_code == 200
@@ -1217,71 +1361,132 @@ def signed_in(
     return registered, issued
 
 
-def test_two_requests_spending_one_refresh_token_at_once_end_the_sign_in(
-    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
-) -> None:
-    # Given a refresh token, and two requests that both read it unspent before
-    # either marks it spent
+def legacy_pair(
+    store: MemoryAuthStore, google: FakeGoogle
+) -> tuple[LibrisAuthProvider, Callable[[], Awaitable[object]], list[object]]:
+    """A sign-in from before ADR 0039, its provider, and a way to exchange its
+    first refresh token: each call loads it afresh and records the outcome."""
     registered, issued = signed_in(store, google)
+    legacy_grants(store)
     provider = provider_over(store, google)
-    both_have_read = threading.Barrier(2, timeout=5)
-
-    def hold_refresh(kind: str, key: str) -> None:
-        if kind == "refresh":
-            both_have_read.wait()
-
-    store.between_read_and_write = hold_refresh
     outcomes: list[object] = []
 
-    async def spend() -> None:
+    async def exchange_it() -> object:
         token = await provider.load_refresh_token(registered, issued["refresh_token"])
         try:
-            outcomes.append(
-                await provider.exchange_refresh_token(registered, token, [])
-            )
+            outcome = await provider.exchange_refresh_token(registered, token, [])
         except TokenError as refused:
-            outcomes.append(refused)
+            outcome = refused
+        outcomes.append(outcome)
+        return outcome
 
-    async def race() -> None:
-        async with anyio.create_task_group() as group:
-            group.start_soon(spend)
-            group.start_soon(spend)
+    return provider, exchange_it, outcomes
 
-    # When they race
-    with caplog.at_level("INFO", logger="libris.oauth"):
-        anyio.run(race)
+
+def once(store: MemoryAuthStore, kind: str, run: Callable[[], object]) -> None:
+    """At the first write of `kind`, run `run` to completion, then go on."""
+    fired: list[str] = []
+
+    def hook(written: str, key: str) -> None:
+        if written == kind and not fired:
+            fired.append(key)
+            run()
+
+    store.between_read_and_write = hook
+
+
+def test_under_a_grant_from_before_adr_0039_a_copy_that_loses_after_the_upgrade_is_a_retry(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given two copies of a pre-upgrade sign-in's first refresh, the second
+    # paused just before it marks the token spent
+    _, exchange_it, outcomes = legacy_pair(store, google)
+
+    # When the first runs to the end in that pause, upgrading the grant, and
+    # the second then loses the write to it
+    once(store, "refresh", lambda: anyio.from_thread.run(exchange_it))
+    anyio.run(exchange_it)
     store.between_read_and_write = lambda kind, key: None
 
-    # Then the loser is logged as a race, not as a replay: no request presented
-    # the token after it was spent, and #274 needs the two told apart
-    assert 'token "refresh_race"' in caplog.text
-    assert 'token "refresh_replayed"' not in caplog.text
+    # Then the second finds the grant upgraded and its token the previous one:
+    # a retry, given the same token, and the sign-in survives
+    first, second = outcomes
+    assert not isinstance(first, TokenError)
+    assert not isinstance(second, TokenError)
+    assert second.refresh_token == first.refresh_token
+    assert grants(store)
 
-    # Then at least one is refused as a replay, and nothing from the sign-in
-    # still works: two parties held one token. Which order the rest happens
-    # in is the scheduler's choice, and both are safe. Either the refusal
-    # revokes the grant before the winner can extend it, so the winner is
-    # refused too, or the winner gets tokens the refusal then kills.
-    won = [o for o in outcomes if not isinstance(o, TokenError)]
-    lost = [o for o in outcomes if isinstance(o, TokenError)]
-    assert len(outcomes) == 2 and lost
-    assert {refused.error for refused in lost} == {"invalid_grant"}
-    for tokens_won in won:
-        assert anyio.run(provider.load_access_token, tokens_won.access_token) is None
-        assert (
-            anyio.run(provider.load_refresh_token, registered, tokens_won.refresh_token)
-            is None
-        )
-    assert not [key for kind, key in store.records if kind == "grant"]
-    assert anyio.run(provider.load_access_token, issued["access_token"]) is None
+
+def test_under_a_grant_from_before_adr_0039_a_copy_that_ends_it_before_the_upgrade_wins(
+    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Given two copies of a pre-upgrade sign-in's first refresh, the first
+    # paused after spending the token, just before it upgrades the grant
+    _, exchange_it, outcomes = legacy_pair(store, google)
+
+    # When the second runs to the end in that pause: it finds the token spent
+    # and the grant still from before, which is a replay under ADR 0035
+    once(store, "grant", lambda: anyio.from_thread.run(exchange_it))
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        anyio.run(exchange_it)
+    store.between_read_and_write = lambda kind, key: None
+
+    # Then the sign-in ends, and the first cannot bring it back by upgrading
+    # it: both are refused, and its withdrawn successor is not left behind
+    assert all(isinstance(outcome, TokenError) for outcome in outcomes)
+    assert grants(store) == []
+    assert [kind for kind, _ in store.records].count("refresh") == 1
+    assert 'token "refresh_replayed"' in caplog.text
+
+
+def test_a_stale_read_cannot_let_a_replaced_token_upgrade_its_grant_again(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a pre-upgrade sign-in whose first refresh rotated T to U and
+    # upgraded the grant, and whose late retry of T then replaced U with V
+    registered, issued = signed_in(store, google)
+    legacy_grants(store)
+    (grant_key,) = grants(store)
+    stale = store.get("grant", grant_key)
+    clock = [time.time()]
+    provider = LibrisAuthProvider(
+        public_url=PUBLIC_URL,
+        signing_key=SIGNING_KEY,
+        allowed_sub=OWNER_SUB,
+        store=store,
+        identity=google,
+        clock=lambda: clock[0],
+    )
+
+    async def exchange_it(refresh_token: str) -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    replaced = anyio.run(exchange_it, issued["refresh_token"])
+    clock[0] += REPEAT_SECONDS + 1
+    anyio.run(exchange_it, issued["refresh_token"])
+
+    # When U, never spent, is presented, and a read from before the upgrade
+    # sends it down the old path, where it looks like a fresh token
+    outcome = exchanged_with_stale_grant(
+        provider, store, registered, replaced.refresh_token, stale
+    )
+
+    # Then it doesn't overwrite the upgraded grant with a successor of its
+    # own. Read again, the grant names neither it nor the token before it, so
+    # it is a replay, and the sign-in ends
+    assert isinstance(outcome, TokenError)
+    assert grants(store) == []
 
 
 def test_a_replay_that_waited_on_the_store_reports_no_negative_delay(
     google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Given a refresh that has read the clock, and another request that spends
-    # the same token, later by that clock, before this one reaches the store
+    # Given a refresh under a grant from before ADR 0039 that has read the
+    # clock, and another request that spends the same token, later by that
+    # clock, before this one reaches the store
     registered, issued = signed_in(store, google)
+    legacy_grants(store)
     clock = [time.time()]
     provider = LibrisAuthProvider(
         public_url=PUBLIC_URL,
@@ -1327,6 +1532,7 @@ def test_a_token_spent_before_spent_at_existed_reports_no_replay_delay(
     # Given a refresh token spent by a version of Libris that kept no spent_at,
     # and two requests that both loaded it before either ended its sign-in
     registered, issued = signed_in(store, google)
+    legacy_grants(store)
     provider = provider_over(store, google)
     key = hashlib.sha256(issued["refresh_token"].encode()).hexdigest()
     record = store.get("refresh", key)
@@ -1343,9 +1549,11 @@ def test_a_token_spent_before_spent_at_existed_reports_no_replay_delay(
     with caplog.at_level("INFO", logger="libris.oauth"):
         anyio.run(replay_twice)
 
-    # Then both are replays, and neither claims to know when the token was
-    # rotated: the first replay did not stamp a time the second would report
-    assert caplog.text.count('token "refresh_replayed"') == 2
+    # Then the first is a replay that doesn't claim to know when the token was
+    # rotated, and the second finds the sign-in it ended already gone. The
+    # first replay did not stamp a time anything could report later
+    assert caplog.text.count('token "refresh_replayed"') == 1
+    assert 'token "grant_gone"' in caplog.text
     assert "replayed_after_s" not in caplog.text
     assert "spent_at" not in store.get("refresh", key)
 
@@ -1353,9 +1561,11 @@ def test_a_token_spent_before_spent_at_existed_reports_no_replay_delay(
 def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
     google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Given a refresh token already spent, and two requests that both loaded it
-    # and would both reach the store before either wrote
+    # Given a refresh token already spent under a grant from before ADR 0039,
+    # and two requests that both loaded it and would both reach the store
+    # before either wrote
     registered, issued = signed_in(store, google)
+    legacy_grants(store)
     provider = provider_over(store, google)
     key = hashlib.sha256(issued["refresh_token"].encode()).hexdigest()
     record = store.get("refresh", key)
@@ -1367,12 +1577,18 @@ def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
         record["expires_at"],
     )
     both_have_read = threading.Barrier(2, timeout=5)
+    plain_get = store.get
+    reads: list[str] = []
 
-    def hold_refresh(kind: str, key: str) -> None:
-        if kind == "refresh":
+    def hold_at_grant(kind: str, key: str) -> dict | None:
+        # Both read the live grant before either ends it. A spent token is
+        # never written, so holding at a write would hold nothing (#281
+        # review), and the second would sometimes find the grant gone.
+        record = plain_get(kind, key)
+        if kind == "grant" and len(reads) < 2:
+            reads.append(key)
             both_have_read.wait()
-
-    store.between_read_and_write = hold_refresh
+        return record
 
     async def replay(token: object) -> None:
         with pytest.raises(TokenError):
@@ -1388,14 +1604,17 @@ def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
             for _ in range(2)
         ]
         assert None not in loaded
-        async with anyio.create_task_group() as group:
-            for token in loaded:
-                group.start_soon(replay, token)
+        store.get = hold_at_grant
+        try:
+            async with anyio.create_task_group() as group:
+                for token in loaded:
+                    group.start_soon(replay, token)
+        finally:
+            store.get = plain_get
 
     # When they arrive together
     with caplog.at_level("INFO", logger="libris.oauth"):
         anyio.run(together)
-    store.between_read_and_write = lambda kind, key: None
 
     # Then each is recorded as the replay it is, with its delay, and neither as
     # a race: there was no fresh token for them to race over
@@ -1404,6 +1623,389 @@ def test_two_replays_of_a_spent_token_arriving_together_are_both_replays(
     assert 'token "refresh_race"' not in caplog.text
     # And the record was not rewritten
     assert store.get("refresh", key)["spent_at"] == spent_at
+
+
+def legacy_grants(store: MemoryAuthStore) -> None:
+    """Make every grant look like one issued before ADR 0039: no tokens named."""
+    for kind, key in list(store.records):
+        if kind == "grant":
+            record = store.get(kind, key)
+            for name in ("current", "previous", "sealed_current", "rotated_at"):
+                record.pop(name, None)
+            store.put(kind, key, record, record["expires_at"])
+
+
+def test_two_copies_of_one_refresh_at_once_are_both_given_the_same_token(
+    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Given two copies of one refresh, as a client's retry and the original
+    # arrive together once a cold start ends, both about to write the grant
+    # from the same read of it
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    both_have_read = threading.Barrier(2, timeout=5)
+    held: list[str] = []
+
+    def hold_grant(kind: str, key: str) -> None:
+        # Only each request's first write: the retry then confirms itself
+        # with a write of its own, which has nothing to wait for.
+        if kind == "grant" and len(held) < 2:
+            held.append(key)
+            both_have_read.wait()
+
+    store.between_read_and_write = hold_grant
+    answers: list[object] = []
+
+    async def exchange_it(token: object) -> None:
+        answers.append(await provider.exchange_refresh_token(registered, token, []))
+
+    async def together() -> None:
+        loaded = [
+            await provider.load_refresh_token(registered, issued["refresh_token"])
+            for _ in range(2)
+        ]
+        async with anyio.create_task_group() as group:
+            for token in loaded:
+                group.start_soon(exchange_it, token)
+
+    # When they run
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        anyio.run(together)
+    store.between_read_and_write = lambda kind, key: None
+
+    # Then the one that lost the write read the grant again and found itself a
+    # retry: both carry the same refresh token, so whichever answer reaches the
+    # client is the live one, and the sign-in survives
+    assert len(answers) == 2
+    assert answers[0].refresh_token == answers[1].refresh_token
+    assert grants(store)
+    assert 'token "refreshed"' in caplog.text
+    assert 'token "refresh_retried"' in caplog.text
+    assert 'token "refresh_race"' not in caplog.text
+
+    async def follow_on() -> object:
+        token = await provider.load_refresh_token(registered, answers[0].refresh_token)
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    assert anyio.run(follow_on).refresh_token
+
+
+def test_a_refresh_that_read_the_grant_before_another_rotated_it_is_a_retry(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a refresh that is answered, and a second copy of it that read the
+    # grant before that answer rotated it
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+    stale = store.get("grant", grant_key)
+    plain_get = store.get
+
+    async def exchange_it(stale_read: bool) -> object:
+        token = await provider.load_refresh_token(registered, issued["refresh_token"])
+        if stale_read:
+            served: list[str] = []
+
+            def once_stale(kind: str, key: str) -> dict | None:
+                if kind == "grant" and not served:
+                    served.append(key)
+                    return stale
+                return plain_get(kind, key)
+
+            store.get = once_stale
+        try:
+            return await provider.exchange_refresh_token(registered, token, [])
+        finally:
+            store.get = plain_get
+
+    first = anyio.run(exchange_it, False)
+
+    # When the second goes on to write what it decided from that stale read
+    second = anyio.run(exchange_it, True)
+
+    # Then the write refuses it, and it decides again from the grant as it
+    # now is: a retry, given the same token rather than one that would
+    # replace the answer already sent
+    assert second.refresh_token == first.refresh_token
+    assert (
+        store.get("grant", grant_key)["current"]
+        == hashlib.sha256(first.refresh_token.encode()).hexdigest()
+    )
+
+
+def exchanged_with_stale_grant(
+    provider: LibrisAuthProvider,
+    store: MemoryAuthStore,
+    registered: OAuthClientInformationFull,
+    refresh_token: str,
+    snapshot: dict,
+) -> object:
+    """Exchange `refresh_token`, with the first read of its grant serving
+    `snapshot`, as a lagging Cosmos replica would."""
+    plain_get = store.get
+
+    async def exchange_it() -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        served: list[str] = []
+
+        def once_stale(kind: str, key: str) -> dict | None:
+            if kind == "grant" and not served:
+                served.append(key)
+                return snapshot
+            return plain_get(kind, key)
+
+        store.get = once_stale
+        try:
+            return await provider.exchange_refresh_token(registered, token, [])
+        except TokenError as refused:
+            return refused
+        finally:
+            store.get = plain_get
+
+    return anyio.run(exchange_it)
+
+
+def test_a_stale_read_cannot_make_a_replay_look_like_a_retry(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a sign-in that rotated twice, T to U to V, and a read of its grant
+    # that still shows the first rotation: U newest, T before it
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+
+    async def exchange_it(refresh_token: str) -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    first = anyio.run(exchange_it, issued["refresh_token"])
+    stale = store.get("grant", grant_key)
+    anyio.run(exchange_it, first.refresh_token)
+
+    # When T is presented again, and the stale read is what it sees first
+    outcome = exchanged_with_stale_grant(
+        provider, store, registered, issued["refresh_token"], stale
+    )
+
+    # Then it is not handed U, which it could trade for a live token: the
+    # retry is confirmed against the grant as it is, where T is two
+    # rotations old, so this is a replay and the sign-in ends
+    assert isinstance(outcome, TokenError)
+    assert grants(store) == []
+
+
+def test_a_stale_read_cannot_end_a_sign_in_for_presenting_its_newest_token(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a sign-in that rotated T to U, and a read of its grant from before
+    # that rotation, which doesn't know U
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+    stale = store.get("grant", grant_key)
+
+    async def exchange_it(refresh_token: str) -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    first = anyio.run(exchange_it, issued["refresh_token"])
+
+    # When U is presented, and the stale read is what it sees first
+    outcome = exchanged_with_stale_grant(
+        provider, store, registered, first.refresh_token, stale
+    )
+
+    # Then the sign-in is not ended on the strength of that read: ending it
+    # is conditional on the grant as it is, which names U as newest, so U
+    # rotates as it should
+    assert not isinstance(outcome, TokenError)
+    assert grants(store) == [grant_key]
+
+
+def test_a_stale_read_of_an_upgraded_grant_cannot_end_its_sign_in(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a sign-in from before ADR 0039 whose first refresh rotated T to U
+    # and upgraded the grant, and a read of the grant from before that upgrade
+    registered, issued = signed_in(store, google)
+    legacy_grants(store)
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+    stale = store.get("grant", grant_key)
+
+    async def exchange_it(refresh_token: str) -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    first = anyio.run(exchange_it, issued["refresh_token"])
+
+    # When the client retries T, and the stale read sends it down the old path,
+    # where T looks spent
+    outcome = exchanged_with_stale_grant(
+        provider, store, registered, issued["refresh_token"], stale
+    )
+
+    # Then the sign-in is not ended: the grant records its tokens now, T is
+    # its previous, and the retry is given U again
+    assert not isinstance(outcome, TokenError)
+    assert outcome.refresh_token == first.refresh_token
+    assert grants(store) == [grant_key]
+
+
+def test_a_refresh_that_keeps_losing_the_grant_gives_up_and_leaves_it(
+    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Given a grant that something else rewrites every time a refresh is about
+    # to write it
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+    before = store.get("grant", grant_key)
+
+    def rewrite_first(kind: str, key: str) -> None:
+        if kind == "grant":
+            store.put(kind, key, store.get(kind, key), 0)
+
+    store.between_read_and_write = rewrite_first
+
+    async def exchange_it() -> object:
+        token = await provider.load_refresh_token(registered, issued["refresh_token"])
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    # When a refresh tries
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        with pytest.raises(RefreshContended):
+            anyio.run(exchange_it)
+    store.between_read_and_write = lambda kind, key: None
+
+    # Then it gives up without ending the sign-in or leaving tokens behind,
+    # and the same refresh works once the contention stops
+    assert 'token "refresh_contended"' in caplog.text
+    assert store.get("grant", grant_key) == before
+    assert [kind for kind, _ in store.records].count("refresh") == 1
+    assert anyio.run(exchange_it).refresh_token
+
+
+def test_a_late_retry_cannot_bring_back_a_grant_revoked_while_it_ran(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a client that never received its refreshed token, and is retrying
+    # after the repeat window, when the sign-in is revoked
+    registered, issued = signed_in(store, google)
+    clock = [time.time()]
+    provider = LibrisAuthProvider(
+        public_url=PUBLIC_URL,
+        signing_key=SIGNING_KEY,
+        allowed_sub=OWNER_SUB,
+        store=store,
+        identity=google,
+        clock=lambda: clock[0],
+    )
+
+    async def exchange_it() -> object:
+        token = await provider.load_refresh_token(registered, issued["refresh_token"])
+        try:
+            return await provider.exchange_refresh_token(registered, token, [])
+        except TokenError as refused:
+            return refused
+
+    anyio.run(exchange_it)
+    clock[0] += REPEAT_SECONDS + 1
+
+    def revoke_first(kind: str, key: str) -> None:
+        if kind == "grant":
+            store.delete("grant", key)
+
+    store.between_read_and_write = revoke_first
+
+    # When the retry carries on
+    outcome = anyio.run(exchange_it)
+    store.between_read_and_write = lambda kind, key: None
+
+    # Then it is refused and the revocation stands
+    assert isinstance(outcome, TokenError)
+    assert grants(store) == []
+
+
+def test_a_grant_from_before_adr_0039_refreshes_once_and_then_follows_it(
+    google: FakeGoogle, store: MemoryAuthStore
+) -> None:
+    # Given a sign-in made before the grant recorded its tokens
+    registered, issued = signed_in(store, google)
+    legacy_grants(store)
+    provider = provider_over(store, google)
+
+    async def exchange_it() -> object:
+        token = await provider.load_refresh_token(registered, issued["refresh_token"])
+        return await provider.exchange_refresh_token(registered, token, [])
+
+    # When it refreshes, and the client then sends that refresh again
+    first = anyio.run(exchange_it)
+    again = anyio.run(exchange_it)
+
+    # Then the upgrade signed nobody out, and the grant now names its tokens,
+    # so the retry is answered as ADR 0039 answers one
+    (grant_key,) = grants(store)
+    assert (
+        store.get("grant", grant_key)["current"]
+        == hashlib.sha256(first.refresh_token.encode()).hexdigest()
+    )
+    assert again.refresh_token == first.refresh_token
+
+
+def test_the_token_a_grant_keeps_is_sealed_to_that_grant(
+    client: TestClient, store: MemoryAuthStore, google: FakeGoogle
+) -> None:
+    # Given a client that signed in and refreshed
+    client_id, issued = tokens(client)
+    renewed = refreshed(client, client_id, issued["refresh_token"])
+
+    # Then no record holds either refresh token as issued
+    everything = str(store.records)
+    assert issued["refresh_token"] not in everything
+    assert renewed["refresh_token"] not in everything
+
+    # And the grant's sealed token opens only under that grant's own id
+    provider = provider_over(store, google)
+    (grant_key,) = grants(store)
+    sealed = store.get("grant", grant_key)["sealed_current"]
+    assert provider._open_token(grant_key, sealed) == renewed["refresh_token"]
+    assert provider._open_token("another-grant", sealed) is None
+
+
+def test_a_replay_never_reports_a_negative_delay(
+    google: FakeGoogle, store: MemoryAuthStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Given a token two rotations old, stamped as spent later than this
+    # replica's clock reads, as another replica's clock might stamp it
+    registered, issued = signed_in(store, google)
+    provider = provider_over(store, google)
+
+    async def exchange_it(refresh_token: str) -> object:
+        token = await provider.load_refresh_token(registered, refresh_token)
+        try:
+            return await provider.exchange_refresh_token(registered, token, [])
+        except TokenError as refused:
+            return refused
+
+    renewed = anyio.run(exchange_it, issued["refresh_token"])
+    anyio.run(exchange_it, renewed.refresh_token)
+    key = hashlib.sha256(issued["refresh_token"].encode()).hexdigest()
+    record = store.get("refresh", key)
+    store.put(
+        "refresh",
+        key,
+        {**record, "spent_at": int(time.time()) + 50},
+        record["expires_at"],
+    )
+
+    # When it is replayed
+    with caplog.at_level("INFO", logger="libris.oauth"):
+        assert isinstance(anyio.run(exchange_it, issued["refresh_token"]), TokenError)
+
+    # Then the delay reads as none, not as a negative number
+    assert 'token "refresh_replayed"' in caplog.text
+    assert "replayed_after_s=0" in caplog.text
 
 
 def test_a_refresh_cannot_bring_back_a_grant_revoked_while_it_ran(
@@ -2128,32 +2730,37 @@ def token_decisions(spans) -> list[dict]:
 def test_a_replayed_refresh_token_is_traced_as_a_replay(
     traced_client: tuple[TestClient, list[str]], spans, store: MemoryAuthStore
 ) -> None:
-    # Given a client that signed in and refreshed once
+    # Given a client that signed in, refreshed, sent that refresh again, and
+    # then refreshed with the token it was given
     client, _ = traced_client
     client_id, issued = tokens(client)
-    renewed = refresh(client, client_id, issued["refresh_token"])
-    assert renewed.status_code == 200, renewed.text
+    renewed = refreshed(client, client_id, issued["refresh_token"])
+    refreshed(client, client_id, issued["refresh_token"])
+    refreshed(client, client_id, renewed["refresh_token"])
 
-    # When it presents the refresh token it already spent, and then the one it
-    # was given in its place
+    # When it presents the first token, now two rotations old, and then the
+    # one it was given in its place
     assert refresh(client, client_id, issued["refresh_token"]).status_code == 400
-    assert (
-        refresh(client, client_id, renewed.json()["refresh_token"]).status_code == 400
-    )
+    assert refresh(client, client_id, renewed["refresh_token"]).status_code == 400
 
     # Then each request says what was decided, for which client, in which sign-in
     decisions = token_decisions(spans)
     assert [d["outcome"] for d in decisions] == [
         "signed_in",
         "refreshed",
+        "refresh_retried",
+        "refreshed",
         "refresh_replayed",
         "grant_gone",
     ]
+    # And the retry says how it was answered, and how soon it came
+    assert decisions[2]["answer"] == "repeated"
+    assert decisions[2]["retried_after_s"] >= 0
     assert {d["client_name"] for d in decisions} == {"Claude"}
     assert {d["client_id"] for d in decisions} == {client_id}
     assert len({d["grant"] for d in decisions}) == 1
     # And the replay says how long after the rotation it came
-    assert decisions[2]["replayed_after_s"] >= 0
+    assert decisions[4]["replayed_after_s"] >= 0
     assert decisions[1]["token_age_s"] >= 0
 
 

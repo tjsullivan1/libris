@@ -284,12 +284,17 @@ sits in. The two share an `OperationId`, which also finds any Cosmos call the to
 
 Each `POST /token` span says what Libris decided, in `libris.oauth.outcome`, and for which client
 (`client_name`, `client_id`) and sign-in (`grant`, a hash of the grant's id) (#274). A successful
-call is `signed_in` (a code exchanged) or `refreshed`. Refusals:
+call is `signed_in` (a code exchanged), `refreshed`, or `refresh_retried`: the token before the
+newest came back before the newest was ever used, which a client does when it never received an
+answer (ADR 0039). `answer` says whether it got the newest again (`repeated`, within 120 s of the
+rotation) or a new one that replaced it (`replaced`), and `retried_after_s` how soon it came.
+Refusals:
 
 | Outcome | Meaning |
 |---|---|
-| `refresh_replayed` | A spent refresh token came back. The sign-in is ended. `replayed_after_s` says how long after its rotation. |
-| `refresh_race` | Two requests spent one token at once, and this one lost. The sign-in is ended. |
+| `refresh_replayed` | A token of the sign-in that is neither its newest nor the one before: two or more rotations old, one whose successor was used, or a successor a late retry replaced. The sign-in is ended. `replayed_after_s` says how long after its rotation, when that is known. |
+| `refresh_contended` | Other refreshes of the same sign-in kept changing it, five times running. Answered as a server error, which a client may retry. The sign-in is left alone. |
+| `refresh_race` | Only for a sign-in made before ADR 0039, on its first refresh after it: two requests spent one token at once, and this one lost. The sign-in is ended. |
 | `grant_gone` | The token is fine, but its sign-in already ended: revoked, or ended by an earlier replay. |
 | `refresh_unknown` | No such refresh token, or it expired. |
 | `refresh_wrong_client`, `account_not_allowed`, `grant_revoked_during_refresh` | As named. |
@@ -306,6 +311,7 @@ AppRequests
 | project TimeGenerated, ResultCode, Outcome = tostring(p["libris.oauth.outcome"]),
     Client = tostring(p["libris.oauth.client_name"]), Grant = tostring(p["libris.oauth.grant"]),
     TokenAge = toint(p["libris.oauth.token_age_s"]), ReplayAfter = toint(p["libris.oauth.replayed_after_s"]),
+    Answer = tostring(p["libris.oauth.answer"]), RetriedAfter = toint(p["libris.oauth.retried_after_s"]),
     Uptime = todouble(p["libris.replica.uptime_s"])
 | order by TimeGenerated asc
 ```

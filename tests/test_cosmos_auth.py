@@ -249,3 +249,55 @@ def test_a_transition_on_nothing_creates_nothing(store: CosmosAuthStore) -> None
         is None
     )
     assert store.get("grant", "never") is None
+
+
+def test_a_conditional_delete_removes_a_record_that_still_matches(
+    store: CosmosAuthStore,
+) -> None:
+    # Given a grant naming its newest token
+    store.put("grant", "g", {"current": "u"}, int(time.time()) + 300)
+
+    # When it is deleted on condition that it still names that token
+    deleted = store.delete_if("grant", "g", lambda g: g["current"] == "u")
+
+    # Then it is gone, and the caller is told so
+    assert deleted is True
+    assert store.get("grant", "g") is None
+
+
+def test_a_conditional_delete_keeps_a_record_that_no_longer_matches(
+    store: CosmosAuthStore,
+) -> None:
+    # Given a grant that has moved on to a newer token
+    store.put("grant", "g", {"current": "v"}, int(time.time()) + 300)
+
+    # When a caller that saw the older token asks to delete it
+    deleted = store.delete_if("grant", "g", lambda g: g["current"] == "u")
+
+    # Then it is kept
+    assert deleted is False
+    assert store.get("grant", "g") == {"current": "v"}
+
+
+def test_a_conditional_delete_loses_to_a_write_after_its_read(
+    store: CosmosAuthStore, container: FakeContainer
+) -> None:
+    # Given a grant rewritten by another request between this delete's read
+    # and its delete, as a rotation on another replica would
+    store.put("grant", "g", {"current": "u"}, int(time.time()) + 300)
+    container.before_delete = lambda item_id: store.put(
+        "grant", "g", {"current": "u", "rotated": True}, int(time.time()) + 300
+    )
+
+    # When the delete goes ahead on what it read
+    deleted = store.delete_if("grant", "g", lambda g: True)
+
+    # Then Cosmos refuses on the etag, and the grant survives
+    assert deleted is False
+    assert store.get("grant", "g") == {"current": "u", "rotated": True}
+
+
+def test_a_conditional_delete_of_nothing_deletes_nothing(
+    store: CosmosAuthStore,
+) -> None:
+    assert store.delete_if("grant", "never", lambda g: True) is False
