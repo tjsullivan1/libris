@@ -54,7 +54,7 @@ jobs:
           jq '.runs[].results |= map(select((.suppressions // []) | length == 0))'
           checkov-results/results_sarif.sarif > kept.sarif && mv -f kept.sarif checkov-results/results_sarif.sarif
 
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: checkov-results/results_sarif.sarif
           category: checkov
@@ -86,7 +86,7 @@ jobs:
           jq '.runs[].results |= map(select((.suppressions // []) | length == 0))'
           zizmor.sarif > kept.sarif && mv -f kept.sarif zizmor.sarif
 
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: zizmor.sarif
           category: zizmor
@@ -126,7 +126,7 @@ jobs:
           jq '.runs[].results |= map(select((.suppressions // []) | length == 0))'
           gitleaks.sarif > kept.sarif && mv -f kept.sarif gitleaks.sarif
 
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: gitleaks.sarif
           category: gitleaks
@@ -159,7 +159,7 @@ jobs:
           jq '.runs[].results |= map(select((.suppressions // []) | length == 0))'
           semgrep.sarif > kept.sarif && mv -f kept.sarif semgrep.sarif
 
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: semgrep.sarif
           category: semgrep
